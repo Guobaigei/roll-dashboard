@@ -27,3 +27,13 @@
 
 - 代码改动后优先运行 `pnpm check`。
 - 涉及 Next 路由、构建配置、Prisma 或依赖变更时再运行 `pnpm build`。
+
+<!-- gitnexus:start -->
+## GitNexus
+
+Resolve the repository by checkout path before relying on the index (expected name `roll-dashboard`). Confirm the worktree, target commit and freshness. For public contracts, cross-module refactors and critical state changes, inspect affected callers and execution paths. Use `context` or `impact` when the graph adds evidence. Local edits that preserve contracts need no per-symbol graph pass.
+
+- Warn about HIGH or CRITICAL before editing. Check direct callers against actual contracts. Resolve UNKNOWN, missing, partial or truncated results using current source and focused tests. An empty result cannot establish safety.
+- For renames, prefer a semantic preview and verify references afterward. Before committing, inspect the actual diff and relevant checks. Use `detect_changes` where useful, with the correct worktree and verified PR merge-base.
+- Continue from source if the graph is stale or missing. A read-only review does not authorize reindexing or installing tools. For an authorized refresh use the existing runner or installed CLI with `analyze --index-only` to preserve project guidance.
+<!-- gitnexus:end -->
