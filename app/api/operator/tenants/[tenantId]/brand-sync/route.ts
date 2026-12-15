@@ -1,6 +1,7 @@
 import { requireCurrentUser } from "@/lib/auth/current-user";
 import { handleRouteError, jsonOk } from "@/lib/http/responses";
 import { syncAccessibleTenantBrandConfig } from "@/lib/operator/access";
+import { requestTokenId } from "@/lib/operator/request-token-id";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,11 +12,15 @@ type RouteContext = {
   }>;
 };
 
-export async function POST(_request: Request, context: RouteContext) {
+export async function POST(request: Request, context: RouteContext) {
   try {
     const user = await requireCurrentUser();
     const { tenantId } = await context.params;
-    const result = await syncAccessibleTenantBrandConfig(user, tenantId);
+    const result = await syncAccessibleTenantBrandConfig(
+      user.id,
+      tenantId,
+      requestTokenId(request),
+    );
 
     return jsonOk(result);
   } catch (error) {

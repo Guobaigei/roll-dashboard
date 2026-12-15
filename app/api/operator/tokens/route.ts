@@ -3,21 +3,25 @@ import type { NextRequest } from "next/server";
 import { requireCurrentUser } from "@/lib/auth/current-user";
 import {
   createOperatorUserClientToken,
-  listOperatorUserClientTokens,
   toSafeClientToken,
 } from "@/lib/db/operator-user-client-tokens";
 import { handleRouteError, jsonOk } from "@/lib/http/responses";
+import { getClientTokenInfo } from "@/lib/operator/client-access";
+import { requestTokenId } from "@/lib/operator/request-token-id";
 import { AddClientTokenSchema } from "@/lib/operator/schemas";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const user = await requireCurrentUser();
-    const clientTokens = await listOperatorUserClientTokens(user.id);
+    const tokenId = request.nextUrl.searchParams.has("tokenId")
+      ? requestTokenId(request)
+      : undefined;
+    const clientTokens = await getClientTokenInfo(user.id, tokenId);
 
-    return jsonOk({ clientTokens: clientTokens.map(toSafeClientToken) });
+    return jsonOk({ clientTokens });
   } catch (error) {
     return handleRouteError(error);
   }

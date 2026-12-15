@@ -4,61 +4,43 @@ import { AlertTriangle, KeyRound, Loader2, Plus, Trash2, X } from "lucide-react"
 import { type FormEvent, useEffect, useState } from "react";
 
 import { AccountProfileEditor } from "@/components/operator/AccountProfileEditor";
+import { ClientTokenAccess } from "@/components/operator/ClientTokenAccess";
 import { RequestOverlay } from "@/components/ui/RequestOverlay";
 import { StatusToast } from "@/components/ui/StatusToast";
+import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
+import type { ClientTokenInfo, SavedClientToken } from "@/lib/operator/access-types";
 
-type SafeClientToken = {
-  id: string;
-  clientTokenLabel: string | null;
-  fingerprint: string;
-  createdAt: string;
-};
+const fetchTokensOnce = createJsonLoader<{ clientTokens: ClientTokenInfo[] }>("客户端令牌请求失败");
 
-let clientTokensRequest: Promise<SafeClientToken[]> | null = null;
-
-function fetchClientTokensOnce() {
-  if (!clientTokensRequest) {
-    clientTokensRequest = fetch("/api/operator/tokens", {
-      cache: "no-store",
-    })
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error(await readApiError(response));
-        }
-
-        const body = (await response.json()) as { clientTokens: SafeClientToken[] };
-        return body.clientTokens;
-      })
-      .finally(() => {
-        clientTokensRequest = null;
-      });
-  }
-
-  return clientTokensRequest;
+async function fetchClientTokens(tokenId?: string) {
+  const query = tokenId ? `?tokenId=${encodeURIComponent(tokenId)}` : "";
+  const { clientTokens } = await fetchTokensOnce(`/api/operator/tokens${query}`);
+  return clientTokens;
 }
 
 export function ClientTokenManager() {
-  const [clientTokens, setClientTokens] = useState<SafeClientToken[]>([]);
+  const [clientTokens, setClientTokens] = useState<(SavedClientToken | ClientTokenInfo)[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [pendingDeleteToken, setPendingDeleteToken] = useState<SafeClientToken | null>(null);
+  const [pendingDeleteToken, setPendingDeleteToken] = useState<SavedClientToken | null>(null);
 
   useEffect(() => {
     let cancelled = false;
 
-    fetchClientTokensOnce()
+    fetchClientTokens()
       .then((tokens) => {
         if (!cancelled) {
           setClientTokens(tokens);
         }
       })
-      .catch((loadError) => {
+      .catch((requestError) => {
         if (!cancelled) {
-          setError(loadError instanceof Error ? loadError.message : "客户端令牌请求失败");
+          setLoadError(requestError instanceof Error ? requestError.message : "客户端令牌请求失败");
         }
       })
       .finally(() => {
@@ -85,6 +67,20 @@ export function ClientTokenManager() {
       window.clearTimeout(timer);
     };
   }, [notice]);
+
+  async function loadSavedTokenInfo(saved: SavedClientToken) {
+    const tokens = await fetchClientTokens(saved.id).catch(() => []);
+    const info: ClientTokenInfo = tokens.find((token) => token.id === saved.id) ?? {
+      ...saved,
+      status: "unavailable",
+      clientId: null,
+      tenants: [],
+      scopes: [],
+      message: "暂时无法读取授权信息，请刷新页面重试。",
+    };
+    // A token may have been deleted while its authorization details were loading.
+    setClientTokens((current) => current.map((token) => (token.id === saved.id ? info : token)));
+  }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -114,11 +110,12 @@ export function ClientTokenManager() {
         return;
       }
 
-      const body = (await response.json()) as { clientToken: SafeClientToken };
+      const body = (await response.json()) as { clientToken: SavedClientToken };
       setClientTokens((current) => [...current, body.clientToken]);
       setNotice("客户端令牌已保存");
       form.reset();
       setSubmitting(false);
+      void loadSavedTokenInfo(body.clientToken);
     } catch {
       setError("客户端令牌保存失败，请稍后重试");
       setSubmitting(false);
@@ -233,14 +230,14 @@ export function ClientTokenManager() {
         <div className="operator-hero">
           <p className="eyebrow">CLIENT_TOKEN_VAULT</p>
           <h1 id="token-title">账号配置</h1>
-          <p>配置多个客户端令牌后，后台会合并它们可访问且绑定当前用户名的租户。</p>
+          <p>每个客户端令牌独立授权。同一租户通过不同令牌访问时，可用的操作可能不同。</p>
         </div>
 
         <div className="operator-grid">
           <AccountProfileEditor />
           <StatusToast active={Boolean(notice)} message={notice ?? ""} />
 
-          <form className="operator-panel operator-form" onSubmit={onSubmit}>
+          <form className="operator-panel operator-form operator-token-form" onSubmit={onSubmit}>
             <div className="operator-panel-title">
               <KeyRound size={18} />
               添加客户端令牌
@@ -256,9 +253,11 @@ export function ClientTokenManager() {
             <label>
               <span>客户端令牌</span>
               <input
+                autoComplete="off"
                 disabled={submitting || Boolean(deletingId)}
                 name="clientToken"
                 required
+                type="password"
                 placeholder="粘贴客户端令牌，保存后加密入库"
               />
             </label>
@@ -278,12 +277,13 @@ export function ClientTokenManager() {
               <KeyRound size={18} />
               已保存客户端令牌
             </div>
+            {loadError ? <p className="operator-error">{loadError}</p> : null}
             {loading ? (
               <div className="operator-empty-state">
                 <Loader2 className="spin" size={18} />
-                <span>正在通过 /api/operator/tokens 读取客户端令牌</span>
+                <span>正在读取客户端令牌和授权信息</span>
               </div>
-            ) : clientTokens.length === 0 ? (
+            ) : clientTokens.length === 0 && !loadError ? (
               <div className="operator-empty-state">
                 <KeyRound size={18} />
                 <span>暂无客户端令牌</span>
@@ -291,26 +291,29 @@ export function ClientTokenManager() {
             ) : (
               <div className="operator-token-list">
                 {clientTokens.map((clientToken) => (
-                  <div className="operator-token-item" key={clientToken.id}>
-                    <span>
-                      <strong>{clientToken.clientTokenLabel || "未命名客户端令牌"}</strong>
-                      <small>fp:{clientToken.fingerprint}</small>
-                    </span>
-                    <button
-                      className="operator-icon-btn"
-                      disabled={loading || submitting || Boolean(deletingId)}
-                      onClick={() => setPendingDeleteToken(clientToken)}
-                      title="删除客户端令牌"
-                      type="button"
-                    >
-                      {deletingId === clientToken.id ? (
-                        <Loader2 className="spin" size={16} />
-                      ) : (
-                        <Trash2 size={16} />
-                      )}
-                      删除
-                    </button>
-                  </div>
+                  <article className="operator-token-item" key={clientToken.id}>
+                    <header>
+                      <div>
+                        <strong>{clientToken.clientTokenLabel || "未命名客户端令牌"}</strong>
+                        <small>fp:{clientToken.fingerprint}</small>
+                      </div>
+                      <button
+                        className="operator-icon-btn"
+                        disabled={submitting || Boolean(deletingId)}
+                        onClick={() => setPendingDeleteToken(clientToken)}
+                        title="删除客户端令牌"
+                        type="button"
+                      >
+                        {deletingId === clientToken.id ? (
+                          <Loader2 className="spin" size={16} />
+                        ) : (
+                          <Trash2 size={16} />
+                        )}
+                        删除
+                      </button>
+                    </header>
+                    <ClientTokenAccess token={"status" in clientToken ? clientToken : null} />
+                  </article>
                 ))}
               </div>
             )}

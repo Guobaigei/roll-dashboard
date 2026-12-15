@@ -7,7 +7,9 @@ Roll 官网与运营后台单体项目，使用 Next.js App Router。首页公�
 
 - 自建手机号/密码登录注册
 - 多客户端令牌加密保存
-- 按客户端令牌授权范围和 Boss 用户名绑定过滤租户
+- 查看每枚客户端令牌的状态、Client ID、授权租户和权限
+- 按客户端令牌和租户分别展示授权记录，同一租户的多个入口各自使用所选令牌的权限
+- 账号中的 Boss 用户名用于个人资料。管理租户无需匹配招聘者绑定
 - 查看并编辑租户安全配置字段：显示名、Boss 绑定、品牌别名、城市、默认品牌
 
 ## 项目结构
@@ -36,6 +38,7 @@ pnpm build
 pnpm lint
 pnpm typecheck
 pnpm check
+node --test tests/operator-access.test.mjs
 ```
 
 ## 环境变量

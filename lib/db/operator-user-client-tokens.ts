@@ -5,8 +5,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import type { OperatorUserClientTokenRow } from "@/lib/db/types";
 import { AppError, ForbiddenError } from "@/lib/http/errors";
+import type { SavedClientToken } from "@/lib/operator/access-types";
 import {
-  decryptClientToken,
   encryptClientToken,
   fingerprintClientToken,
   formatClientTokenFingerprint,
@@ -73,10 +73,14 @@ export async function createOperatorUserClientToken(input: CreateUserClientToken
   }
 }
 
-export async function listOperatorUserClientTokens(userId: string) {
+export async function listOperatorUserClientTokens(userId: string, tokenId?: string) {
+  if (tokenId !== undefined && !isUuid(tokenId)) {
+    throw new ForbiddenError("客户端令牌标识无效，请返回租户列表重新选择");
+  }
+
   try {
     const clientTokens = await prisma.operatorUserClientToken.findMany({
-      where: { userId },
+      where: { userId, id: tokenId },
       orderBy: { createdAt: "asc" },
     });
 
@@ -111,15 +115,7 @@ export async function deleteOperatorUserClientToken(userId: string, clientTokenI
   }
 }
 
-export async function decryptOperatorUserClientTokens(userId: string) {
-  const clientTokens = await listOperatorUserClientTokens(userId);
-  return clientTokens.map((clientToken) => ({
-    ...clientToken,
-    clientToken: decryptClientToken(clientToken.client_token_ciphertext),
-  }));
-}
-
-export function toSafeClientToken(clientToken: OperatorUserClientTokenRow) {
+export function toSafeClientToken(clientToken: OperatorUserClientTokenRow): SavedClientToken {
   return {
     id: clientToken.id,
     clientTokenLabel: clientToken.client_token_label,

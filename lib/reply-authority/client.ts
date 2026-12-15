@@ -75,11 +75,15 @@ async function requestReplyAuthority<T>(
 }
 
 export function getAuthContext(clientToken: string) {
-  return requestReplyAuthority<AuthContext>("/auth/context", clientToken);
+  return requestReplyAuthority<AuthContext>("/auth/context", clientToken, {
+    signal: AbortSignal.timeout(10000),
+  });
 }
 
 export function listClientTenants(clientToken: string) {
-  return requestReplyAuthority<TenantsResponse>("/tenants", clientToken);
+  return requestReplyAuthority<TenantsResponse>("/tenants", clientToken, {
+    signal: AbortSignal.timeout(10000),
+  });
 }
 
 export function getClientTenant(clientToken: string, tenantId: string) {

@@ -1,13 +1,9 @@
 import { TenantDetailEditor } from "@/components/operator/TenantDetailEditor";
+import { resolveTenantPage, type TenantPageProps } from "@/lib/operator/tenant-page";
 
-type TenantDetailPageProps = {
-  params: Promise<{
-    tenantId: string;
-  }>;
-};
-
-export default async function TenantDetailPage({ params }: TenantDetailPageProps) {
-  const { tenantId } = await params;
-
-  return <TenantDetailEditor tenantId={tenantId} />;
+export default async function TenantDetailPage(props: TenantPageProps) {
+  const { tenantId, tokenId } = await resolveTenantPage(props);
+  return (
+    <TenantDetailEditor key={`${tenantId}:${tokenId}`} tenantId={tenantId} tokenId={tokenId} />
+  );
 }

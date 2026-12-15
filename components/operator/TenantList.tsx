@@ -16,93 +16,25 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { formatDateTime } from "@/lib/format/date-time";
-import { readApiError } from "@/lib/http/read-api-error";
-import type { BrandSyncRunSlice, Tenant } from "@/lib/reply-authority/types";
-
-type TokenWarning = {
-  tokenId: string;
-  label: string | null;
-  fingerprint: string;
-  message: string;
-};
-
-type AccessibleTenant = Tenant & {
-  access: {
-    canWrite: boolean;
-    canReadReplyPolicy: boolean;
-    canWriteReplyPolicy: boolean;
-    canValidateReplyPolicy: boolean;
-  };
-};
-
-type TenantsResponse = {
-  tenants: AccessibleTenant[];
-  warnings: TokenWarning[];
-  tokenCount: number;
-};
-
-type SyncRunsResponse = {
-  runs: BrandSyncRunSlice[];
-};
-
-type HistoryTenant = {
-  tenantId: string;
-  name: string;
-};
+import { createJsonLoader } from "@/lib/http/create-json-loader";
+import type {
+  AccessibleTenant,
+  TenantListResponse,
+  TokenWarning,
+} from "@/lib/operator/access-types";
+import { legacyTenantTarget, tenantApiUrl, tenantPageUrl } from "@/lib/operator/tenant-links";
+import type { BrandSyncRunSlice, BrandSyncRunsResponse, Tenant } from "@/lib/reply-authority/types";
 
 function bindingCount(tenant: Tenant) {
   return tenant.bindings?.zhipinRecruiters?.length ?? 0;
 }
 
-let tenantListRequest: Promise<TenantsResponse> | null = null;
-const tenantHistoryRequests = new Map<string, Promise<SyncRunsResponse>>();
-
-function fetchTenantListOnce() {
-  if (!tenantListRequest) {
-    tenantListRequest = fetch("/api/operator/tenants", {
-      cache: "no-store",
-    })
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error(await readApiError(response, "租户数据请求失败"));
-        }
-
-        return (await response.json()) as TenantsResponse;
-      })
-      .finally(() => {
-        tenantListRequest = null;
-      });
-  }
-
-  return tenantListRequest;
-}
-
-function fetchTenantHistoryOnce(tenantId: string) {
-  const current = tenantHistoryRequests.get(tenantId);
-  if (current) {
-    return current;
-  }
-
-  const request = fetch(`/api/operator/tenants/${encodeURIComponent(tenantId)}/brand-sync-runs`, {
-    cache: "no-store",
-  })
-    .then(async (response) => {
-      if (!response.ok) {
-        throw new Error(await readApiError(response, "操作记录请求失败"));
-      }
-
-      return (await response.json()) as SyncRunsResponse;
-    })
-    .finally(() => {
-      tenantHistoryRequests.delete(tenantId);
-    });
-
-  tenantHistoryRequests.set(tenantId, request);
-  return request;
-}
+const fetchTenantListOnce = createJsonLoader<TenantListResponse>("租户数据请求失败");
+const fetchTenantHistoryOnce = createJsonLoader<BrandSyncRunsResponse>("操作记录请求失败");
 
 function ConfigureTokenPanel({ description, title }: { description: string; title: string }) {
   return (
@@ -118,29 +50,9 @@ function ConfigureTokenPanel({ description, title }: { description: string; titl
   );
 }
 
-function tokenWarningName(warning: TokenWarning) {
-  const label = warning.label?.trim();
-  return label ? `「${label}」` : `（fp:${warning.fingerprint}）`;
-}
-
 function formatTokenWarning(warning: TokenWarning) {
-  const message = warning.message.trim();
-  const normalizedMessage = message.toLowerCase();
-  const tokenName = tokenWarningName(warning);
-
-  if (
-    normalizedMessage.includes("invalid service token") ||
-    normalizedMessage.includes("invalid token") ||
-    message.includes("客户端令牌无效")
-  ) {
-    return `客户端令牌${tokenName}无效，请更新或删除后重试。`;
-  }
-
-  if (message.includes("缺少") || normalizedMessage.includes("scope")) {
-    return `客户端令牌${tokenName}权限不足：${message}`;
-  }
-
-  return `客户端令牌${tokenName}请求失败：${message || "请稍后重试"}`;
+  const label = warning.label || "未命名客户端令牌";
+  return `「${label}」(fp:${warning.fingerprint}) ${warning.message}`;
 }
 
 function tenantDisplayName(tenant: Tenant) {
@@ -202,22 +114,24 @@ function countSuccessfulRuns(runs: BrandSyncRunSlice[]) {
   return runs.filter((run) => statusClass(run.tenantResult.status) === "is-success").length;
 }
 
-export function TenantList() {
-  const [data, setData] = useState<TenantsResponse | null>(null);
+export function TenantList({
+  selectTenant,
+  section,
+}: {
+  selectTenant?: string;
+  section?: "reply-policy";
+}) {
+  const router = useRouter();
+  const [data, setData] = useState<TenantListResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [historyTenant, setHistoryTenant] = useState<HistoryTenant | null>(null);
-  const [historyData, setHistoryData] = useState<SyncRunsResponse | null>(null);
-  const [historyError, setHistoryError] = useState<string | null>(null);
-  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyTenant, setHistoryTenant] = useState<AccessibleTenant | null>(null);
 
   useEffect(() => {
     let cancelled = false;
 
-    fetchTenantListOnce()
+    fetchTenantListOnce("/api/operator/tenants")
       .then((body) => {
-        if (!cancelled) {
-          setData(body);
-        }
+        if (!cancelled) setData(body);
       })
       .catch((loadError) => {
         if (!cancelled) {
@@ -230,37 +144,12 @@ export function TenantList() {
     };
   }, []);
 
+  const target =
+    data && selectTenant ? legacyTenantTarget(data.tenants, selectTenant, section) : null;
+  const redirectUrl = target?.href;
   useEffect(() => {
-    if (!historyTenant) {
-      return;
-    }
-
-    let cancelled = false;
-    setHistoryData(null);
-    setHistoryError(null);
-    setHistoryLoading(true);
-
-    fetchTenantHistoryOnce(historyTenant.tenantId)
-      .then((body) => {
-        if (!cancelled) {
-          setHistoryData(body);
-        }
-      })
-      .catch((loadError) => {
-        if (!cancelled) {
-          setHistoryError(loadError instanceof Error ? loadError.message : "操作记录请求失败");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setHistoryLoading(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [historyTenant]);
+    if (redirectUrl) router.replace(redirectUrl);
+  }, [router, redirectUrl]);
 
   if (error) {
     return (
@@ -274,14 +163,14 @@ export function TenantList() {
           <span>{error}</span>
         </div>
         <ConfigureTokenPanel
-          description="当前账号还没有可用客户端令牌，或已保存客户端令牌需要更新。请先进入账号配置检查客户端令牌。"
-          title="先检查客户端令牌"
+          description="请刷新页面重试，或前往账号配置检查客户端令牌。"
+          title="暂时无法读取租户"
         />
       </section>
     );
   }
 
-  if (!data) {
+  if (!data || redirectUrl) {
     return (
       <section className="operator-shell">
         <div className="operator-hero">
@@ -290,7 +179,7 @@ export function TenantList() {
         </div>
         <div className="operator-empty-state">
           <Loader2 className="spin" size={18} />
-          <span>正在通过 /api/operator/tenants 读取租户</span>
+          <span>正在读取授权租户</span>
         </div>
       </section>
     );
@@ -298,13 +187,7 @@ export function TenantList() {
 
   const allTokensFailed =
     data.tokenCount > 0 && data.tenants.length === 0 && data.warnings.length >= data.tokenCount;
-  const loadingHistoryTenantId = historyLoading ? historyTenant?.tenantId : null;
-  function closeHistoryDrawer() {
-    setHistoryTenant(null);
-    setHistoryData(null);
-    setHistoryError(null);
-    setHistoryLoading(false);
-  }
+  const tenantIds = new Set(data.tenants.map((tenant) => tenant.tenantId));
 
   return (
     <section className="operator-shell" aria-labelledby="tenant-title">
@@ -312,13 +195,26 @@ export function TenantList() {
         <div>
           <p className="eyebrow">TENANT_ACCESS</p>
           <h1 id="tenant-title">我的租户</h1>
-          <p>租户列表由已保存客户端令牌拉取，并按当前用户名绑定过滤。</p>
+          <p>同一租户按授权来源分行展示，每行仅使用对应令牌的权限。</p>
         </div>
-        <div className="operator-metric-card">
-          <strong>{data.tenants.length}</strong>
-          <span>可访问租户</span>
+        <div className="operator-tenant-metrics">
+          <div className="operator-metric-card">
+            <strong>{tenantIds.size}</strong>
+            <span>可访问租户</span>
+          </div>
+          <div className="operator-metric-card">
+            <strong>{data.tenants.length}</strong>
+            <span>授权记录</span>
+          </div>
         </div>
       </div>
+
+      {target?.message ? (
+        <div className="operator-alert operator-tenant-selection">
+          <KeyRound size={16} />
+          <span>{target?.message}</span>
+        </div>
+      ) : null}
 
       {data.warnings.length > 0 ? (
         <div className="operator-warning-list">
@@ -337,54 +233,74 @@ export function TenantList() {
 
       {data.tokenCount === 0 ? (
         <ConfigureTokenPanel
-          description="添加客户端令牌后，系统会自动拉取并合并可访问租户。"
+          description="添加客户端令牌后即可查看该令牌授权的租户。"
           title="先添加客户端令牌"
         />
       ) : allTokensFailed ? (
         <ConfigureTokenPanel
-          description="所有已保存客户端令牌都没有成功返回租户，请前往账号配置更新或删除失效客户端令牌。"
-          title="客户端令牌不可用"
+          description="请检查各客户端令牌的状态和租户读取权限。"
+          title="未能读取授权租户"
         />
       ) : data.tenants.length === 0 ? (
         <div className="operator-panel operator-empty-panel">
           <Inbox size={22} />
-          <h2>暂无匹配租户</h2>
-          <p>当前客户端令牌范围内没有绑定你用户名的租户。</p>
+          <h2>暂无可访问租户</h2>
+          <p>当前客户端令牌未返回可访问的租户。</p>
         </div>
       ) : (
         <div className="operator-table">
           <div className="operator-table-head">
             <span>租户</span>
+            <span>授权来源</span>
             <span>状态</span>
             <span>同步时间</span>
-            <span>Boss 绑定</span>
-            <span>权限</span>
+            <span>BOSS 绑定</span>
+            <span>租户权限</span>
             <span>操作</span>
           </div>
           {data.tenants.map((tenant) => (
-            <div className="operator-table-row" key={tenant.tenantId}>
+            <div
+              className="operator-table-row"
+              data-selected={tenant.tenantId === selectTenant}
+              key={tenantPageUrl(tenant.tenantId, tenant.source.tokenId)}
+            >
               <span className="operator-tenant-title">
+                <span className="operator-cell-caption">租户</span>
                 <strong>{tenantDisplayName(tenant)}</strong>
                 <small>{tenant.tenantId}</small>
+              </span>
+              <span className="operator-tenant-title operator-tenant-source">
+                <span className="operator-cell-caption">授权来源</span>
+                <strong>{tenant.source.label || "未命名客户端令牌"}</strong>
+                <small>fp:{tenant.source.fingerprint}</small>
               </span>
               <span className={tenant.ready ? "operator-status-ready" : "operator-status-created"}>
                 {tenant.status}
               </span>
-              <span className="operator-muted">{formatDateTime(tenant.syncedAt)}</span>
-              <span className="operator-count-chip">{bindingCount(tenant)}</span>
+              <span className="operator-muted">
+                <span className="operator-cell-caption">同步时间 </span>
+                {formatDateTime(tenant.syncedAt)}
+              </span>
+              <span>
+                <span className="operator-cell-caption">BOSS 绑定 </span>
+                <span className="operator-count-chip">{bindingCount(tenant)}</span>
+              </span>
               <span className="operator-access-chip">
                 <ShieldCheck size={14} />
                 {tenant.access.canWrite ? "可编辑" : "只读"}
               </span>
               <span className="operator-row-actions">
-                <Link className="operator-row-action" href={`/operator/tenants/${tenant.tenantId}`}>
+                <Link
+                  className="operator-row-action"
+                  href={tenantPageUrl(tenant.tenantId, tenant.source.tokenId)}
+                >
                   <ArrowUpRight size={15} />
                   查看
                 </Link>
                 {tenant.access.canReadReplyPolicy ? (
                   <Link
                     className="operator-row-action"
-                    href={`/operator/tenants/${tenant.tenantId}/reply-policy`}
+                    href={tenantPageUrl(tenant.tenantId, tenant.source.tokenId, "reply-policy")}
                   >
                     <Braces size={15} />
                     策略配置
@@ -402,13 +318,13 @@ export function TenantList() {
                 )}
                 <button
                   className="operator-row-action operator-row-button"
-                  disabled={loadingHistoryTenantId === tenant.tenantId}
-                  onClick={() =>
-                    setHistoryTenant({
-                      tenantId: tenant.tenantId,
-                      name: tenantDisplayName(tenant),
-                    })
+                  disabled={!tenant.access.canReadBrandSync || historyTenant === tenant}
+                  title={
+                    tenant.access.canReadBrandSync
+                      ? undefined
+                      : "当前客户端令牌缺少 brand-sync:read 权限"
                   }
+                  onClick={() => setHistoryTenant(tenant)}
                   type="button"
                 >
                   <History size={15} />
@@ -422,10 +338,8 @@ export function TenantList() {
 
       {historyTenant ? (
         <TenantHistoryDrawer
-          error={historyError}
-          loading={historyLoading}
-          onClose={closeHistoryDrawer}
-          runs={historyData?.runs ?? []}
+          key={tenantPageUrl(historyTenant.tenantId, historyTenant.source.tokenId)}
+          onClose={() => setHistoryTenant(null)}
           tenant={historyTenant}
         />
       ) : null}
@@ -434,29 +348,40 @@ export function TenantList() {
 }
 
 function TenantHistoryDrawer({
-  error,
-  loading,
   onClose,
-  runs,
   tenant,
 }: {
-  error: string | null;
-  loading: boolean;
   onClose: () => void;
-  runs: BrandSyncRunSlice[];
-  tenant: HistoryTenant;
+  tenant: AccessibleTenant;
 }) {
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [runs, setRuns] = useState<BrandSyncRunSlice[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    setSelectedRunId((current) => {
-      if (runs.length === 0) {
-        return null;
-      }
+    let cancelled = false;
+    fetchTenantHistoryOnce(tenantApiUrl(tenant.tenantId, tenant.source.tokenId, "brand-sync-runs"))
+      .then((body) => {
+        if (!cancelled) {
+          setRuns(body.runs);
+        }
+      })
+      .catch((loadError) => {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : "操作记录请求失败");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
 
-      return current && runs.some((run) => run.runId === current) ? current : runs[0].runId;
-    });
-  }, [runs]);
+    return () => {
+      cancelled = true;
+    };
+  }, [tenant]);
 
   const selectedRun = runs.find((run) => run.runId === selectedRunId) ?? runs[0] ?? null;
   const successfulRuns = countSuccessfulRuns(runs);
@@ -499,8 +424,12 @@ function TenantHistoryDrawer({
               <p className="eyebrow">OPERATION_LOG</p>
               <h2 id="tenant-history-title">操作记录</h2>
               <small>
-                {tenant.name}
+                {tenantDisplayName(tenant)}
                 <em>{tenant.tenantId}</em>
+                <span>
+                  授权来源　{tenant.source.label || "未命名客户端令牌"} · fp:
+                  {tenant.source.fingerprint}
+                </span>
               </small>
             </span>
           </div>
