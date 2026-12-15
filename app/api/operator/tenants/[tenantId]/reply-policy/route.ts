@@ -6,6 +6,7 @@ import {
   getAccessibleTenantReplyPolicy,
   patchAccessibleTenantReplyPolicy,
 } from "@/lib/operator/access";
+import { requestTokenId } from "@/lib/operator/request-token-id";
 import { PatchReplyPolicySchema } from "@/lib/operator/schemas";
 
 export const runtime = "nodejs";
@@ -17,11 +18,11 @@ type RouteContext = {
   }>;
 };
 
-export async function GET(_request: Request, context: RouteContext) {
+export async function GET(request: Request, context: RouteContext) {
   try {
     const user = await requireCurrentUser();
     const { tenantId } = await context.params;
-    const result = await getAccessibleTenantReplyPolicy(user, tenantId);
+    const result = await getAccessibleTenantReplyPolicy(user.id, tenantId, requestTokenId(request));
 
     return jsonOk(result);
   } catch (error) {
@@ -34,7 +35,12 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     const user = await requireCurrentUser();
     const { tenantId } = await context.params;
     const body = PatchReplyPolicySchema.parse(await request.json());
-    const result = await patchAccessibleTenantReplyPolicy(user, tenantId, body);
+    const result = await patchAccessibleTenantReplyPolicy(
+      user.id,
+      tenantId,
+      requestTokenId(request),
+      body,
+    );
 
     return jsonOk(result);
   } catch (error) {

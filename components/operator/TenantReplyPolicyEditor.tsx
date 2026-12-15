@@ -20,11 +20,15 @@ import { useEffect, useMemo, useState } from "react";
 
 import { RequestOverlay } from "@/components/ui/RequestOverlay";
 import { StatusToast } from "@/components/ui/StatusToast";
+import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
+import type { TokenSource } from "@/lib/operator/access-types";
+import { tenantApiUrl } from "@/lib/operator/tenant-links";
 import type { JsonObject, ReplyPolicyResponse, Tenant } from "@/lib/reply-authority/types";
 
 type ReplyPolicyEditorResponse = ReplyPolicyResponse & {
   tenant: Tenant;
+  tokenSource: TokenSource;
   canWrite: boolean;
 };
 
@@ -44,7 +48,7 @@ type HardConstraintRule = {
 };
 
 const DEFAULT_SAVE_REASON = "操作台策略配置更新";
-const replyPolicyRequests = new Map<string, Promise<ReplyPolicyEditorResponse>>();
+const fetchReplyPolicyOnce = createJsonLoader<ReplyPolicyEditorResponse>("策略配置请求失败");
 let nextPolicyRowKey = 0;
 
 const POLICY_TABS = [
@@ -111,30 +115,6 @@ const PRIORITY_OPTIONS = [
   { value: "medium", label: "medium / 中" },
   { value: "low", label: "low / 低" },
 ];
-
-function fetchReplyPolicyOnce(tenantId: string) {
-  const current = replyPolicyRequests.get(tenantId);
-  if (current) {
-    return current;
-  }
-
-  const request = fetch(`/api/operator/tenants/${encodeURIComponent(tenantId)}/reply-policy`, {
-    cache: "no-store",
-  })
-    .then(async (response) => {
-      if (!response.ok) {
-        throw new Error(await readApiError(response, "策略配置请求失败"));
-      }
-
-      return (await response.json()) as ReplyPolicyEditorResponse;
-    })
-    .finally(() => {
-      replyPolicyRequests.delete(tenantId);
-    });
-
-  replyPolicyRequests.set(tenantId, request);
-  return request;
-}
 
 function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -401,7 +381,14 @@ function toggleStage(openStageIds: Set<StageId>, stageId: StageId) {
   return next;
 }
 
-export function TenantReplyPolicyEditor({ tenantId }: { tenantId: string }) {
+export function TenantReplyPolicyEditor({
+  tenantId,
+  tokenId,
+}: {
+  tenantId: string;
+  tokenId: string;
+}) {
+  const policyUrl = tenantApiUrl(tenantId, tokenId, "reply-policy");
   const [data, setData] = useState<ReplyPolicyEditorResponse | null>(null);
   const [draftPolicy, setDraftPolicy] = useState<JsonObject | null>(null);
   const [activeTab, setActiveTab] = useState<PolicyTabId>("persona");
@@ -432,7 +419,7 @@ export function TenantReplyPolicyEditor({ tenantId }: { tenantId: string }) {
   useEffect(() => {
     let cancelled = false;
 
-    fetchReplyPolicyOnce(tenantId)
+    fetchReplyPolicyOnce(policyUrl)
       .then((body) => {
         if (!cancelled) {
           setData(body);
@@ -455,7 +442,7 @@ export function TenantReplyPolicyEditor({ tenantId }: { tenantId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [tenantId]);
+  }, [policyUrl]);
 
   useEffect(() => {
     if (!notice) {
@@ -516,18 +503,15 @@ export function TenantReplyPolicyEditor({ tenantId }: { tenantId: string }) {
     setSaving(true);
 
     try {
-      const response = await fetch(
-        `/api/operator/tenants/${encodeURIComponent(tenantId)}/reply-policy`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            basePolicyVersion: data.policyVersion,
-            reason: DEFAULT_SAVE_REASON,
-            patch: draftPatch.patch,
-          }),
-        },
-      );
+      const response = await fetch(policyUrl, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          basePolicyVersion: data.policyVersion,
+          reason: DEFAULT_SAVE_REASON,
+          patch: draftPatch.patch,
+        }),
+      });
 
       if (!response.ok) {
         setError(await readApiError(response));
@@ -552,7 +536,7 @@ export function TenantReplyPolicyEditor({ tenantId }: { tenantId: string }) {
       <section className="operator-shell">
         <div className="operator-empty-state">
           <Loader2 className="spin" size={18} />
-          <span>正在通过 /api/operator/tenants/{tenantId}/reply-policy 读取策略配置</span>
+          <span>正在读取策略配置</span>
         </div>
       </section>
     );
@@ -597,6 +581,11 @@ export function TenantReplyPolicyEditor({ tenantId }: { tenantId: string }) {
             {title}
             <span className="operator-inline-divider">/</span>
             {data.tenant.tenantId}
+          </p>
+          <p>
+            授权来源 {data.tokenSource.label || "未命名客户端令牌"}
+            <span className="operator-inline-divider">/</span>
+            fp:{data.tokenSource.fingerprint}
           </p>
         </div>
         <div

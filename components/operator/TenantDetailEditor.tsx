@@ -14,11 +14,14 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { RequestOverlay } from "@/components/ui/RequestOverlay";
 import { StatusToast } from "@/components/ui/StatusToast";
+import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
+import type { TokenSource } from "@/lib/operator/access-types";
+import { tenantApiUrl } from "@/lib/operator/tenant-links";
 import type {
   BrandSyncRunSlice,
   RecruiterBinding,
@@ -28,15 +31,13 @@ import type {
 
 type TenantDetailResponse = {
   tenant: Tenant;
+  tokenSource: TokenSource;
   canWrite: boolean;
   canSyncBrand: boolean;
 };
 
-type BrandSyncResponse = {
+type BrandSyncResponse = TenantDetailResponse & {
   run: BrandSyncRunSlice;
-  tenant: Tenant;
-  canWrite: boolean;
-  canSyncBrand: boolean;
 };
 
 type EditableText = {
@@ -298,36 +299,11 @@ function jsonTextToForm(value: string): JsonParseResult {
   }
 }
 
-const tenantDetailRequests = new Map<string, Promise<TenantDetailResponse>>();
+const fetchTenantDetailOnce = createJsonLoader<TenantDetailResponse>("租户详情请求失败");
 
-function fetchTenantDetailOnce(tenantId: string) {
-  const current = tenantDetailRequests.get(tenantId);
-  if (current) {
-    return current;
-  }
-
-  const request = fetch(`/api/operator/tenants/${encodeURIComponent(tenantId)}`, {
-    cache: "no-store",
-  })
-    .then(async (response) => {
-      if (!response.ok) {
-        throw new Error(await readApiError(response));
-      }
-
-      return (await response.json()) as TenantDetailResponse;
-    })
-    .finally(() => {
-      tenantDetailRequests.delete(tenantId);
-    });
-
-  tenantDetailRequests.set(tenantId, request);
-  return request;
-}
-
-export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
-  const [tenant, setTenant] = useState<Tenant | null>(null);
-  const [canWrite, setCanWrite] = useState(false);
-  const [canSyncBrand, setCanSyncBrand] = useState(false);
+export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; tokenId: string }) {
+  const detailUrl = tenantApiUrl(tenantId, tokenId);
+  const [data, setData] = useState<TenantDetailResponse | null>(null);
   const [form, setForm] = useState<TenantForm | null>(null);
   const [jsonText, setJsonText] = useState("");
   const [jsonError, setJsonError] = useState<string | null>(null);
@@ -339,23 +315,17 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const title = useMemo(
-    () => tenant?.displayName || tenant?.tenantId || tenantId,
-    [tenant, tenantId],
-  );
   const currentFormJsonText = form ? formToJsonText(form) : "";
   const hasUnsavedChanges = Boolean(jsonError) || currentFormJsonText !== lastSavedJsonText;
 
   useEffect(() => {
     let cancelled = false;
 
-    fetchTenantDetailOnce(tenantId)
+    fetchTenantDetailOnce(detailUrl)
       .then((body) => {
         if (!cancelled) {
           const nextForm = tenantToForm(body.tenant);
-          setTenant(body.tenant);
-          setCanWrite(body.canWrite);
-          setCanSyncBrand(Boolean(body.canSyncBrand));
+          setData(body);
           setForm(nextForm);
           const nextJsonText = formToJsonText(nextForm);
           setJsonText(nextJsonText);
@@ -377,7 +347,7 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [tenantId]);
+  }, [detailUrl]);
 
   useEffect(() => {
     if (!notice) {
@@ -464,7 +434,7 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
   }
 
   async function saveTenant() {
-    if (!form || saving || syncingBrand || jsonError) {
+    if (!data?.canWrite || !form || saving || syncingBrand || jsonError) {
       return;
     }
 
@@ -473,7 +443,7 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
     setSaving(true);
 
     try {
-      const response = await fetch(`/api/operator/tenants/${encodeURIComponent(tenantId)}`, {
+      const response = await fetch(detailUrl, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(formToPatchPayload(form)),
@@ -487,9 +457,7 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
 
       const body = (await response.json()) as TenantDetailResponse;
       const nextForm = tenantToForm(body.tenant);
-      setTenant(body.tenant);
-      setCanWrite(body.canWrite);
-      setCanSyncBrand(Boolean(body.canSyncBrand));
+      setData(body);
       setForm(nextForm);
       const nextJsonText = formToJsonText(nextForm);
       setJsonText(nextJsonText);
@@ -504,7 +472,7 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
   }
 
   async function syncBrandConfig() {
-    if (!form || saving || syncingBrand || hasUnsavedChanges) {
+    if (!data?.canSyncBrand || !form || saving || syncingBrand || hasUnsavedChanges) {
       return;
     }
 
@@ -513,12 +481,9 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
     setSyncingBrand(true);
 
     try {
-      const response = await fetch(
-        `/api/operator/tenants/${encodeURIComponent(tenantId)}/brand-sync`,
-        {
-          method: "POST",
-        },
-      );
+      const response = await fetch(tenantApiUrl(tenantId, tokenId, "brand-sync"), {
+        method: "POST",
+      });
 
       if (!response.ok) {
         setError(await readApiError(response));
@@ -529,9 +494,7 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
       const body = (await response.json()) as BrandSyncResponse;
       const nextForm = tenantToForm(body.tenant);
       const result = body.run.tenantResult;
-      setTenant(body.tenant);
-      setCanWrite(body.canWrite);
-      setCanSyncBrand(body.canSyncBrand);
+      setData(body);
       setForm(nextForm);
       const nextJsonText = formToJsonText(nextForm);
       setJsonText(nextJsonText);
@@ -554,13 +517,13 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
       <section className="operator-shell">
         <div className="operator-empty-state">
           <Loader2 className="spin" size={18} />
-          <span>正在通过 /api/operator/tenants/{tenantId} 读取租户详情</span>
+          <span>正在读取租户详情</span>
         </div>
       </section>
     );
   }
 
-  if (error && !tenant) {
+  if (error && !data) {
     return (
       <section className="operator-shell">
         <Link className="operator-back-link" href="/operator">
@@ -575,9 +538,11 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
     );
   }
 
-  if (!tenant || !form) {
+  if (!data || !form) {
     return null;
   }
+
+  const { tenant, tokenSource, canWrite, canSyncBrand } = data;
 
   return (
     <section
@@ -598,8 +563,13 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
       <div className="operator-hero operator-hero-row">
         <div>
           <p className="eyebrow">TENANT_CONFIG</p>
-          <h1 id="tenant-detail-title">{title}</h1>
+          <h1 id="tenant-detail-title">{tenant.displayName || tenant.tenantId || tenantId}</h1>
           <p>{tenant.tenantId}</p>
+          <p>
+            授权来源 {tokenSource.label || "未命名客户端令牌"}
+            <span className="operator-inline-divider">/</span>
+            fp:{tokenSource.fingerprint}
+          </p>
         </div>
         <div
           className={canWrite ? "operator-access-card writable" : "operator-access-card readonly"}
