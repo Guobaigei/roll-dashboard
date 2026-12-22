@@ -3,24 +3,39 @@ import type { ReactNode } from "react";
 
 import { InteractiveGridBackground } from "@/components/ui/InteractiveGridBackground";
 
+type AuthShellMode = "login" | "register" | "authorize" | "setup";
+
 type AuthShellProps = {
   children: ReactNode;
   eyebrow: string;
   title: string;
   copy: string;
-  mode: "login" | "register";
+  mode: AuthShellMode;
 };
 
-const modeMeta = {
+const modeMeta: Record<
+  AuthShellMode,
+  { label: string; command: string; metrics: readonly string[] }
+> = {
   login: {
-    label: "SESSION_GATE",
-    command: "roll auth login --scope operator",
-    metrics: ["HTTPONLY_COOKIE", "ARGON2_VERIFY", "OPERATOR_READY"],
+    label: "ROLL_IDENTITY_GATE",
+    command: "roll login",
+    metrics: ["PHONE_OR_EMAIL", "ARGON2_VERIFY", "DEVICE_SESSION"],
   },
   register: {
-    label: "OPERATOR_SETUP",
-    command: "roll auth register --boss-platform zhipin",
-    metrics: ["PHONE_UNIQUE", "BOSS_BINDING", "SESSION_ISSUED"],
+    label: "INVITE_ONLY_SETUP",
+    command: "roll register --invite ROLL-XXXX",
+    metrics: ["INVITE_REQUIRED", "PHONE_PRIMARY", "IDENTITY_ROOT"],
+  },
+  authorize: {
+    label: "OAUTH2_PKCE_GRANT",
+    command: "roll login --pkce S256",
+    metrics: ["LOOPBACK_ONLY", "SHORT_LIVED_JWT", "SINGLE_DEVICE"],
+  },
+  setup: {
+    label: "ACCOUNT_ACTIVATION",
+    command: "roll account activate",
+    metrics: ["ONE_TIME_TOKEN", "ARGON2_HASH", "PHONE_BINDING"],
   },
 };
 

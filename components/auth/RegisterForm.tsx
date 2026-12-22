@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, BadgeCheck, Loader2, Phone, UserRound } from "lucide-react";
+import { ArrowRight, BadgeCheck, KeyRound, Loader2, Mail, Phone, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
@@ -8,7 +8,13 @@ import { type FormEvent, useState } from "react";
 import { RequestOverlay } from "@/components/ui/RequestOverlay";
 import { readApiError } from "@/lib/http/read-api-error";
 
-export function RegisterForm() {
+export function RegisterForm({
+  initialInvite = "",
+  returnTo = "/operator",
+}: {
+  initialInvite?: string;
+  returnTo?: string;
+}) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -20,17 +26,26 @@ export function RegisterForm() {
     }
 
     setError(null);
+    const formData = new FormData(event.currentTarget);
+    const phone = String(formData.get("phone") ?? "").trim();
+    const email = String(formData.get("email") ?? "").trim();
+    if (!phone && !email) {
+      setError("请至少填写手机号（推荐）或邮箱");
+      return;
+    }
     setLoading(true);
 
     try {
-      const formData = new FormData(event.currentTarget);
       const response = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          phone: formData.get("phone"),
+          inviteCode: formData.get("inviteCode"),
+          phone: phone || undefined,
+          email: email || undefined,
           password: formData.get("password"),
-          bossUsername: formData.get("bossUsername"),
+          displayName: formData.get("displayName") || undefined,
+          bossUsername: formData.get("bossUsername") || undefined,
         }),
       });
 
@@ -40,7 +55,7 @@ export function RegisterForm() {
         return;
       }
 
-      router.replace("/operator");
+      router.replace(returnTo);
       router.refresh();
     } catch {
       setError("注册请求失败，请稍后重试");
@@ -48,19 +63,53 @@ export function RegisterForm() {
     }
   }
 
+  const loginHref =
+    returnTo && returnTo !== "/operator" ? `/login?next=${encodeURIComponent(returnTo)}` : "/login";
+
   return (
     <>
-      <RequestOverlay active={loading} label="正在创建运营账号" />
+      <RequestOverlay active={loading} label="正在创建 Roll 账号" />
       <form aria-busy={loading} className="auth-form" onSubmit={onSubmit}>
         <div className="auth-form-heading">
-          <span>OPERATOR_REGISTER</span>
-          <h2>创建账号</h2>
+          <span>INVITE_REGISTER</span>
+          <h2>使用邀请码创建账号</h2>
         </div>
         <label>
-          <span>手机号</span>
+          <span>邀请码（必填）</span>
+          <div className="auth-input-shell">
+            <KeyRound size={17} />
+            <input
+              defaultValue={initialInvite}
+              name="inviteCode"
+              required
+              placeholder="ROLL-XXXX-XXXX-XXXX-XXXX"
+            />
+          </div>
+        </label>
+        <label>
+          <span>手机号（主登录方式，推荐）</span>
           <div className="auth-input-shell">
             <Phone size={17} />
-            <input name="phone" type="tel" autoComplete="tel" required placeholder="13800000000" />
+            <input name="phone" type="tel" autoComplete="tel" placeholder="13800000000" />
+          </div>
+        </label>
+        <label>
+          <span>邮箱（可选）</span>
+          <div className="auth-input-shell">
+            <Mail size={17} />
+            <input
+              name="email"
+              type="email"
+              autoComplete="email"
+              placeholder="可选，用于兼容邮箱登录"
+            />
+          </div>
+        </label>
+        <label>
+          <span>显示名称（可选）</span>
+          <div className="auth-input-shell">
+            <UserRound size={17} />
+            <input name="displayName" placeholder="例如：任思文" />
           </div>
         </label>
         <label>
@@ -78,19 +127,19 @@ export function RegisterForm() {
           </div>
         </label>
         <label>
-          <span>用户名</span>
+          <span>Boss 招聘用户名（可选，运营用户可填）</span>
           <div className="auth-input-shell">
             <UserRound size={17} />
-            <input name="bossUsername" required placeholder="请输入 Boss 的用户名" />
+            <input name="bossUsername" placeholder="普通 CLI/Desktop 用户可留空" />
           </div>
         </label>
         {error ? <p className="auth-form-error">{error}</p> : null}
         <button className="auth-submit-btn" disabled={loading} type="submit">
           {loading ? <Loader2 className="spin" size={18} /> : <ArrowRight size={18} />}
-          注册并进入
+          验证邀请码并注册
         </button>
         <p className="auth-form-footnote">
-          已有账号？<Link href="/login">直接登录</Link>
+          已有账号？<Link href={loginHref}>直接登录</Link>
         </p>
       </form>
     </>

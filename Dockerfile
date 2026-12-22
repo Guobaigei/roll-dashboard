@@ -43,6 +43,10 @@ RUN chown nextjs:nodejs .next
 # Automatically leverage output traces to reduce image size
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/prisma ./prisma
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/create-invite.mjs ./scripts/create-invite.mjs
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/migrate-legacy-users.mjs ./scripts/migrate-legacy-users.mjs
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/generate-auth-keypair.mjs ./scripts/generate-auth-keypair.mjs
 
 USER nextjs
 
