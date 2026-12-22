@@ -8,31 +8,155 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
-model OperatorUser {
-  id           String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  phone        String                    @unique
-  passwordHash String                    @map("password_hash")
-  bossPlatform String                    @default("zhipin") @map("boss_platform")
-  bossUsername String                    @map("boss_username")
-  createdAt    DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(6)
-  clientTokens OperatorUserClientToken[]
+model RollUser {
+  id                  String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  displayName         String                    @map("display_name")
+  status              String                    @default("active")
+  role                String                    @default("user")
+  passwordHash        String?                   @map("password_hash")
+  createdAt           DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  identities          UserIdentity[]
+  recruiterBindings   UserRecruiterBinding[]
+  clientTokens        OperatorUserClientToken[]
+  authSessions        AuthSession[]
+  oauthCodes          OAuthAuthorizationCode[]
+  createdInvitations  Invitation[]              @relation("InvitationCreator")
+  passwordSetupTokens PasswordSetupToken[]
 
-  @@unique([bossPlatform, bossUsername], map: "operator_users_boss_username_unique")
-  @@map("operator_users")
+  @@map("roll_users")
+}
+
+model UserIdentity {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  type       String
+  identifier String
+  verifiedAt DateTime? @map("verified_at") @db.Timestamptz(6)
+  isPrimary  Boolean   @default(false) @map("is_primary")
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user       RollUser  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([type, identifier], map: "user_identities_type_identifier_unique")
+  @@index([userId], map: "user_identities_user_id_idx")
+  @@map("user_identities")
+}
+
+model UserRecruiterBinding {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  platform  String   @default("zhipin")
+  username  String
+  isPrimary Boolean  @default(true) @map("is_primary")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user      RollUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([platform, username], map: "user_recruiter_bindings_platform_username_unique")
+  @@index([userId], map: "user_recruiter_bindings_user_id_idx")
+  @@map("user_recruiter_bindings")
 }
 
 model OperatorUserClientToken {
-  id                     String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  userId                 String       @map("user_id") @db.Uuid
-  clientTokenCiphertext  String       @map("client_token_ciphertext")
-  clientTokenFingerprint String       @map("client_token_fingerprint")
-  clientTokenLabel       String?      @map("client_token_label")
-  createdAt              DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt              DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
-  user                   OperatorUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id                     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId                 String   @map("user_id") @db.Uuid
+  clientTokenCiphertext  String   @map("client_token_ciphertext")
+  clientTokenFingerprint String   @map("client_token_fingerprint")
+  clientTokenLabel       String?  @map("client_token_label")
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user                   RollUser @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, clientTokenFingerprint], map: "operator_user_tokens_user_client_token_fingerprint_unique")
   @@index([userId], map: "operator_user_tokens_user_id_idx")
   @@map("operator_user_tokens")
+}
+
+model Invitation {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  codeHash        String    @unique @map("code_hash")
+  codePrefix      String    @map("code_prefix")
+  role            String    @default("user")
+  boundPhone      String?   @map("bound_phone")
+  boundEmail      String?   @map("bound_email")
+  note            String?
+  maxUses         Int       @default(1) @map("max_uses")
+  usedCount       Int       @default(0) @map("used_count")
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdByUserId String?   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdBy       RollUser? @relation("InvitationCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@index([createdByUserId], map: "invitations_created_by_user_id_idx")
+  @@map("invitations")
+}
+
+model AuthSession {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId              String    @map("user_id") @db.Uuid
+  familyId            String    @default(dbgenerated("gen_random_uuid()")) @map("family_id") @db.Uuid
+  clientType          String    @map("client_type")
+  clientId            String    @map("client_id")
+  deviceName          String?   @map("device_name")
+  refreshTokenHash    String?   @unique @map("refresh_token_hash")
+  replacedBySessionId String?   @map("replaced_by_session_id") @db.Uuid
+  lastUsedAt          DateTime  @default(now()) @map("last_used_at") @db.Timestamptz(6)
+  expiresAt           DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt           DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user                RollUser  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId], map: "auth_sessions_user_id_idx")
+  @@index([familyId], map: "auth_sessions_family_id_idx")
+  @@map("auth_sessions")
+}
+
+model OAuthAuthorizationCode {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  codeHash      String    @unique @map("code_hash")
+  userId        String    @map("user_id") @db.Uuid
+  clientId      String    @map("client_id")
+  redirectUri   String    @map("redirect_uri")
+  codeChallenge String    @map("code_challenge")
+  scope         String    @default("openid profile offline_access")
+  deviceName    String?   @map("device_name")
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
+  consumedAt    DateTime? @map("consumed_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user          RollUser  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId], map: "oauth_authorization_codes_user_id_idx")
+  @@map("oauth_authorization_codes")
+}
+
+model VerificationCode {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  channel     String
+  target      String
+  purpose     String
+  codeHash    String    @map("code_hash")
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(5) @map("max_attempts")
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(6)
+  consumedAt  DateTime? @map("consumed_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([channel, target, purpose], map: "verification_codes_channel_target_purpose_idx")
+  @@map("verification_codes")
+}
+
+model PasswordSetupToken {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  userId     String    @map("user_id") @db.Uuid
+  purpose    String    @default("migration_setup")
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(6)
+  consumedAt DateTime? @map("consumed_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user       RollUser  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId], map: "password_setup_tokens_user_id_idx")
+  @@map("password_setup_tokens")
 }

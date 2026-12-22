@@ -96,9 +96,11 @@ export function AccountProfileEditor() {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          phone: formData.get("phone"),
+          displayName: formData.get("displayName") || undefined,
+          phone: formData.get("phone") || undefined,
+          email: formData.get("email") || undefined,
           bossPlatform: "zhipin",
-          bossUsername: formData.get("bossUsername"),
+          bossUsername: formData.get("bossUsername") || undefined,
           password: formData.get("password") || undefined,
         }),
       });
@@ -146,20 +148,28 @@ export function AccountProfileEditor() {
         ) : (
           <div className="operator-profile-grid">
             <label>
-              <span>手机号</span>
-              <input defaultValue={user?.phone ?? ""} name="phone" required />
+              <span>显示名称</span>
+              <input defaultValue={user?.displayName ?? ""} name="displayName" required />
             </label>
             <label>
-              <span>平台</span>
-              <input disabled value="zhipin" />
+              <span>手机号（主）</span>
+              <input defaultValue={user?.phone ?? ""} name="phone" placeholder="13800000000" />
             </label>
             <label>
-              <span>用户名</span>
+              <span>邮箱（兼容）</span>
+              <input
+                defaultValue={user?.email ?? ""}
+                name="email"
+                placeholder="可选，name@company.com"
+                type="email"
+              />
+            </label>
+            <label>
+              <span>Boss 用户名（运营配置）</span>
               <input
                 defaultValue={user?.bossUsername ?? ""}
                 name="bossUsername"
-                placeholder="请输入 Boss 的用户名"
-                required
+                placeholder="未绑定可留空"
               />
             </label>
             <label>

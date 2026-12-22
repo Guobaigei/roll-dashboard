@@ -24,8 +24,8 @@ export function TopNav({ user }: TopNavProps) {
         <MobileNavigation />
         {user ? (
           <div className="nav-session">
-            <span className="nav-session-user" title={user.bossUsername}>
-              {user.bossUsername}
+            <span className="nav-session-user" title={user.displayName}>
+              {user.displayName}
             </span>
             <a className="nav-login-link nav-operator-link" href="/operator">
               进入后台

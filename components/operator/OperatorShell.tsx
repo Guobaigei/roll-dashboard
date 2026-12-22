@@ -8,6 +8,11 @@ import { InteractiveGridBackground } from "@/components/ui/InteractiveGridBackgr
 import type { SafeOperatorUser } from "@/lib/db/operator-users";
 
 export function OperatorShell({ children, user }: { children: ReactNode; user: SafeOperatorUser }) {
+  const primaryIdentifier = user.maskedPhone ?? user.maskedEmail ?? user.displayName;
+  const bindingLabel = user.bossUsername
+    ? `${user.bossPlatform ?? "zhipin"}:${user.bossUsername}`
+    : `role:${user.role}`;
+
   return (
     <main className="operator-main">
       <InteractiveGridBackground />
@@ -17,7 +22,7 @@ export function OperatorShell({ children, user }: { children: ReactNode; user: S
           <span>Roll Operator</span>
         </Link>
         <div className="operator-topbar-actions">
-          <span>{user.bossUsername}</span>
+          <span>{user.displayName}</span>
           <LogoutButton />
         </div>
       </nav>
@@ -27,10 +32,8 @@ export function OperatorShell({ children, user }: { children: ReactNode; user: S
           <div className="operator-user-card">
             <KeyRound size={18} />
             <span>
-              <strong>{user.phone}</strong>
-              <small>
-                {user.bossPlatform}:{user.bossUsername}
-              </small>
+              <strong>{primaryIdentifier}</strong>
+              <small>{bindingLabel}</small>
             </span>
           </div>
           <OperatorSideNav />
