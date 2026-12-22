@@ -23,6 +23,7 @@ model RollUser {
   oauthCodes          OAuthAuthorizationCode[]
   createdInvitations  Invitation[]              @relation("InvitationCreator")
   passwordSetupTokens PasswordSetupToken[]
+  companionWorkspaces UserCompanionWorkspace[]
 
   @@map("roll_users")
 }
@@ -159,4 +160,27 @@ model PasswordSetupToken {
 
   @@index([userId], map: "password_setup_tokens_user_id_idx")
   @@map("password_setup_tokens")
+}
+
+model UserCompanionWorkspace {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  workspaceId   String    @unique @map("workspace_id") @db.Uuid
+  deviceId      String?   @map("device_id") @db.Uuid
+  relaySubject  String    @map("relay_subject")
+  deviceName    String    @default("") @map("device_name")
+  workspacePath String?   @map("workspace_path")
+  platform      String?
+  status        String    @default("pending")
+  codeExpiresAt DateTime? @map("code_expires_at") @db.Timestamptz(6)
+  enrolledAt    DateTime? @map("enrolled_at") @db.Timestamptz(6)
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(6)
+  lastSyncedAt  DateTime? @map("last_synced_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user          RollUser  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status], map: "user_companion_workspaces_user_status_idx")
+  @@index([userId, createdAt], map: "user_companion_workspaces_user_created_idx")
+  @@map("user_companion_workspaces")
 }

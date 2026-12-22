@@ -1,6 +1,6 @@
 "use client";
 
-import { LayoutDashboard, Settings } from "lucide-react";
+import { Laptop, LayoutDashboard, Settings } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -11,6 +11,12 @@ const navItems = [
     isActive: (pathname: string) =>
       pathname === "/operator" || pathname.startsWith("/operator/tenants"),
     label: "租户",
+  },
+  {
+    href: "/operator/devices",
+    icon: Laptop,
+    isActive: (pathname: string) => pathname === "/operator/devices",
+    label: "我的设备",
   },
   {
     href: "/operator/account",
