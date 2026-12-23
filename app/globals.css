@@ -5005,7 +5005,7 @@ select.operator-policy-input {
   opacity: 0.72;
 }
 
-.operator-device-title-wrap {
+.operator-token-item.operator-device-item header .operator-device-title-wrap {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -5013,14 +5013,14 @@ select.operator-policy-input {
   min-width: 0;
 }
 
-.operator-device-edit-row {
+.operator-token-item.operator-device-item header .operator-device-edit-row {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 
-.operator-device-actions {
+.operator-token-item.operator-device-item header .operator-device-actions {
   display: flex;
   align-items: center;
   gap: 8px;
