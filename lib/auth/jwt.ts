@@ -1,9 +1,15 @@
 import "server-only";
 
-import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
+import { createPrivateKey, createPublicKey, type KeyObject, randomUUID } from "node:crypto";
 import { exportJWK, importJWK, type JWK, jwtVerify, SignJWT } from "jose";
 
 import type { RollUserRole } from "@/lib/auth/identifier";
+import {
+  formatReplyAuthorityClientId,
+  REPLY_AUTHORITY_AUDIENCE,
+  REPLY_AUTHORITY_TOKEN_TTL_SECONDS,
+  type ReplyAuthorityAuthScope,
+} from "@/lib/auth/reply-authority-exchange";
 import { ConfigError, UnauthorizedError } from "@/lib/http/errors";
 
 export const ROLL_ACCESS_TOKEN_AUDIENCE = "roll-account";
@@ -147,6 +153,46 @@ export async function signRollAccessToken(input: SignAccessTokenInput): Promise<
   return {
     token,
     expiresIn: ROLL_ACCESS_TOKEN_TTL_SECONDS,
+    expiresAt: expiresAt * 1000,
+  };
+}
+
+export type SignReplyAuthorityTokenInput = {
+  userId: string;
+  tenantIds: string[];
+  scopes: ReplyAuthorityAuthScope[];
+};
+
+export async function signReplyAuthorityToken(input: SignReplyAuthorityTokenInput): Promise<{
+  token: string;
+  jti: string;
+  expiresIn: number;
+  expiresAt: number;
+}> {
+  const { kid, privateKey } = await getSigningBundle();
+  const now = Math.floor(Date.now() / 1000);
+  const expiresAt = now + REPLY_AUTHORITY_TOKEN_TTL_SECONDS;
+  const jti = randomUUID();
+
+  const token = await new SignJWT({
+    role: "client",
+    clientId: formatReplyAuthorityClientId(input.userId),
+    tenantIds: input.tenantIds,
+    scopes: input.scopes,
+  })
+    .setProtectedHeader({ alg: "EdDSA", typ: "JWT", kid })
+    .setIssuer(getAuthIssuer())
+    .setSubject(input.userId)
+    .setAudience(REPLY_AUTHORITY_AUDIENCE)
+    .setJti(jti)
+    .setIssuedAt(now)
+    .setExpirationTime(expiresAt)
+    .sign(privateKey);
+
+  return {
+    token,
+    jti,
+    expiresIn: REPLY_AUTHORITY_TOKEN_TTL_SECONDS,
     expiresAt: expiresAt * 1000,
   };
 }
