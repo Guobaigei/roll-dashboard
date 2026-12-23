@@ -21,9 +21,11 @@ model RollUser {
   clientTokens        OperatorUserClientToken[]
   authSessions        AuthSession[]
   oauthCodes          OAuthAuthorizationCode[]
-  createdInvitations  Invitation[]              @relation("InvitationCreator")
-  passwordSetupTokens PasswordSetupToken[]
-  companionWorkspaces UserCompanionWorkspace[]
+  createdInvitations          Invitation[]              @relation("InvitationCreator")
+  passwordSetupTokens         PasswordSetupToken[]
+  companionWorkspaces         UserCompanionWorkspace[]
+  replyAuthorityGrants        UserReplyAuthorityGrant[] @relation("ReplyGrantTarget")
+  grantedReplyAuthorityGrants UserReplyAuthorityGrant[] @relation("ReplyGrantActor")
 
   @@map("roll_users")
 }
@@ -183,4 +185,21 @@ model UserCompanionWorkspace {
   @@index([userId, status], map: "user_companion_workspaces_user_status_idx")
   @@index([userId, createdAt], map: "user_companion_workspaces_user_created_idx")
   @@map("user_companion_workspaces")
+}
+
+model UserReplyAuthorityGrant {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId          String    @map("user_id") @db.Uuid
+  tenantIds       String[]  @map("tenant_ids")
+  scopes          String[]  @default([])
+  note            String?
+  grantedByUserId String?   @map("granted_by_user_id") @db.Uuid
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user            RollUser  @relation("ReplyGrantTarget", fields: [userId], references: [id], onDelete: Cascade)
+  grantedBy       RollUser? @relation("ReplyGrantActor", fields: [grantedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([userId, revokedAt], map: "user_reply_authority_grants_user_revoked_idx")
+  @@map("user_reply_authority_grants")
 }

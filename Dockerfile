@@ -47,6 +47,7 @@ COPY --from=builder --chown=nextjs:nodejs /app/prisma ./prisma
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/create-invite.mjs ./scripts/create-invite.mjs
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/migrate-legacy-users.mjs ./scripts/migrate-legacy-users.mjs
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/generate-auth-keypair.mjs ./scripts/generate-auth-keypair.mjs
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/manage-reply-grant.mjs ./scripts/manage-reply-grant.mjs
 
 USER nextjs
 
