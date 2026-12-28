@@ -22,10 +22,10 @@ const fetchAdminDevicesOnce = createJsonLoader<{ devices: AdminDeviceRecord[] }>
 
 const STATUS_OPTIONS = [
   { value: "all", label: "全部状态" },
-  { value: "paired", label: "已配对 (paired)" },
-  { value: "pending", label: "待兑换 (pending)" },
-  { value: "revoked", label: "已解除 (revoked)" },
-  { value: "expired", label: "已过期 (expired)" },
+  { value: "paired", label: "已配对" },
+  { value: "pending", label: "待兑换" },
+  { value: "revoked", label: "已解除" },
+  { value: "expired", label: "已过期" },
 ] as const;
 
 function statusBadge(status: string): { label: string; tone: ConsoleTone } {
@@ -109,14 +109,14 @@ export function AdminDevicesViewer() {
     () => devices.filter((item) => item.status === "paired").length,
     [devices],
   );
+  const hasActiveFilters = query.trim().length > 0 || statusFilter !== "all";
 
   return (
     <section className="console-page" aria-labelledby="admin-devices-title">
       <header className="console-page-header">
-        <div>
-          <p className="console-page-eyebrow">ADMIN_DEVICES</p>
+        <div className="console-page-header-copy">
           <h1 id="admin-devices-title">全局设备排查</h1>
-          <p>只读查看全平台已登记的 Companion Relay 工作区绑定记录，用于问题排查。</p>
+          <p>只读查看全平台已登记的本机工作区绑定记录，用于定位连接与凭证问题。</p>
         </div>
         <div className="console-metrics">
           <div className="console-metric-card">
@@ -154,7 +154,7 @@ export function AdminDevicesViewer() {
           disabled={refreshing || loading}
           onClick={() => void loadDevices(true)}
           size="sm"
-          variant="secondary"
+          variant="ghost"
         >
           <RefreshCw className={refreshing ? "spin" : undefined} size={14} />
           刷新
@@ -170,7 +170,21 @@ export function AdminDevicesViewer() {
         </div>
       ) : filteredDevices.length === 0 ? (
         <ConsoleEmptyState
-          description="没有匹配当前条件的 Companion 设备绑定记录。"
+          action={
+            hasActiveFilters ? (
+              <ConsoleButton
+                onClick={() => {
+                  setQuery("");
+                  setStatusFilter("all");
+                }}
+                size="sm"
+                variant="secondary"
+              >
+                重置筛选
+              </ConsoleButton>
+            ) : undefined
+          }
+          description="没有匹配当前条件的本机设备绑定记录。"
           icon={<Laptop size={22} />}
           title="暂无设备记录"
         />
@@ -204,16 +218,16 @@ export function AdminDevicesViewer() {
                         {item.workspacePath ? <small>{item.workspacePath}</small> : null}
                       </div>
                     </td>
-                    <td>
+                    <td className="console-nowrap">
                       <ConsoleBadge tone={badge.tone}>{badge.label}</ConsoleBadge>
                     </td>
-                    <td>{formatPlatform(item.platform)}</td>
-                    <td>
+                    <td className="console-nowrap">{formatPlatform(item.platform)}</td>
+                    <td className="console-nowrap">
                       <span className="console-code-chip" title={item.workspaceId}>
                         {item.workspaceId.slice(0, 8)}...{item.workspaceId.slice(-4)}
                       </span>
                     </td>
-                    <td>
+                    <td className="console-nowrap">
                       <div className="console-cell-stack">
                         <span>{formatDateTime(item.enrolledAt ?? item.createdAt)}</span>
                         {item.lastSyncedAt ? (

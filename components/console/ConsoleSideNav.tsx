@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, KeyRound, Laptop, Settings, ShieldCheck, Ticket, Users } from "lucide-react";
+import { Building2, Compass, Laptop, Settings, ShieldCheck, Ticket, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -67,37 +67,14 @@ export function ConsoleSideNav({
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
+  const welcomeActive = pathname.startsWith("/console/welcome");
 
   return (
     <nav aria-label="控制台导航" className="console-nav">
-      <div className="console-nav-group">
-        <p className="console-nav-heading">我的空间</p>
-        {WORKSPACE_NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = item.isActive(pathname);
-
-          return (
-            <Link
-              aria-current={active ? "page" : undefined}
-              className="console-nav-link"
-              href={item.href}
-              key={item.href}
-              onClick={onNavigate}
-            >
-              <Icon size={16} />
-              <span>{item.label}</span>
-            </Link>
-          );
-        })}
-      </div>
-
-      {isAdmin ? (
+      <div className="console-nav-main">
         <div className="console-nav-group">
-          <p className="console-nav-heading">
-            <KeyRound size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-            平台管理
-          </p>
-          {ADMIN_NAV_ITEMS.map((item) => {
+          <p className="console-nav-heading">我的空间</p>
+          {WORKSPACE_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = item.isActive(pathname);
 
@@ -115,7 +92,42 @@ export function ConsoleSideNav({
             );
           })}
         </div>
-      ) : null}
+
+        {isAdmin ? (
+          <div className="console-nav-group">
+            <p className="console-nav-heading">平台管理</p>
+            {ADMIN_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = item.isActive(pathname);
+
+              return (
+                <Link
+                  aria-current={active ? "page" : undefined}
+                  className="console-nav-link"
+                  href={item.href}
+                  key={item.href}
+                  onClick={onNavigate}
+                >
+                  <Icon size={16} />
+                  <span>{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="console-nav-footer">
+        <Link
+          aria-current={welcomeActive ? "page" : undefined}
+          className="console-nav-link console-nav-link-subtle"
+          href="/console/welcome"
+          onClick={onNavigate}
+        >
+          <Compass size={15} />
+          <span>快速上手</span>
+        </Link>
+      </div>
     </nav>
   );
 }

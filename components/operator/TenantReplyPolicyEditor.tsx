@@ -24,7 +24,7 @@ import { ConsoleSelect } from "@/components/console/ui/ConsoleSelect";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/console/ui/ConsoleTabs";
 import { consoleToast } from "@/components/console/ui/ConsoleToast";
 import { RequestOverlay } from "@/components/ui/RequestOverlay";
-import { consoleTenantApiUrl } from "@/lib/console/tenant-links";
+import { consoleTenantApiUrl, consoleTenantPageUrl } from "@/lib/console/tenant-links";
 import type { ConsoleTenantReplyPolicyResponse } from "@/lib/console/tenant-types";
 import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
@@ -540,19 +540,33 @@ export function TenantReplyPolicyEditor({ tenantId }: { tenantId: string }) {
     <section aria-busy={saving} aria-labelledby="reply-policy-title" className="operator-shell">
       <RequestOverlay active={saving} label="正在保存策略" />
 
-      <Link className="operator-back-link" href="/console/tenants">
-        <ArrowLeft size={15} />
-        返回租户列表
-      </Link>
+      <div className="console-tenant-subnav">
+        <Link className="operator-back-link" href="/console/tenants" style={{ marginBottom: 0 }}>
+          <ArrowLeft size={15} />
+          返回租户列表
+        </Link>
+        <nav aria-label="当前租户页面切换" className="console-tenant-subnav-links">
+          <Link className="console-tenant-subnav-tab" href={consoleTenantPageUrl(tenantId)}>
+            基础配置
+          </Link>
+          <Link
+            aria-current="page"
+            className="console-tenant-subnav-tab"
+            href={consoleTenantPageUrl(tenantId, "reply-policy")}
+          >
+            回复策略
+          </Link>
+        </nav>
+      </div>
 
       <div className="operator-hero operator-hero-row">
         <div>
-          <p className="eyebrow">REPLY_POLICY</p>
+          <p className="eyebrow">回复策略</p>
           <h1 id="reply-policy-title">策略配置</h1>
           <p>
             {title}
             <span className="operator-inline-divider">/</span>
-            {data.tenant.tenantId}
+            <span className="console-mono">{data.tenant.tenantId}</span>
           </p>
         </div>
         <div

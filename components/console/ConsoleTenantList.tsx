@@ -11,6 +11,7 @@ import {
   Database,
   History,
   Inbox,
+  Laptop,
   Loader2,
   ShieldCheck,
 } from "lucide-react";
@@ -29,6 +30,7 @@ import type {
   ConsoleAccessibleTenant,
   ConsoleTenantListResponse,
 } from "@/lib/console/tenant-types";
+import { formatTenantStatus } from "@/lib/format/console-labels";
 import { formatDateTime } from "@/lib/format/date-time";
 import { createJsonLoader } from "@/lib/http/create-json-loader";
 import type { BrandSyncRunSlice, BrandSyncRunsResponse, Tenant } from "@/lib/reply-authority/types";
@@ -92,7 +94,7 @@ function countSuccessfulRuns(runs: BrandSyncRunSlice[]) {
   return runs.filter((run) => statusClass(run.tenantResult.status) === "is-success").length;
 }
 
-export function ConsoleTenantList() {
+export function ConsoleTenantList({ isAdmin = false }: { isAdmin?: boolean } = {}) {
   const [data, setData] = useState<ConsoleTenantListResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [historyTenant, setHistoryTenant] = useState<ConsoleAccessibleTenant | null>(null);
@@ -119,8 +121,7 @@ export function ConsoleTenantList() {
     return (
       <section className="console-page" aria-labelledby="console-tenants-title">
         <header className="console-page-header">
-          <div>
-            <p className="console-page-eyebrow">TENANT_WORKSPACE</p>
+          <div className="console-page-header-copy">
             <h1 id="console-tenants-title">我的租户</h1>
           </div>
         </header>
@@ -133,10 +134,9 @@ export function ConsoleTenantList() {
     return (
       <section className="console-page" aria-labelledby="console-tenants-title">
         <header className="console-page-header">
-          <div>
-            <p className="console-page-eyebrow">TENANT_WORKSPACE</p>
+          <div className="console-page-header-copy">
             <h1 id="console-tenants-title">我的租户</h1>
-            <p>基于统一 Roll 账号授权自动签发短票访问 Reply Authority 租户配置。</p>
+            <p>基于统一 Roll 账号授权自动签发短期凭证访问业务租户配置。</p>
           </div>
         </header>
         <div className="console-empty-card">
@@ -150,8 +150,7 @@ export function ConsoleTenantList() {
   return (
     <section className="console-page" aria-labelledby="console-tenants-title">
       <header className="console-page-header">
-        <div>
-          <p className="console-page-eyebrow">TENANT_WORKSPACE</p>
+        <div className="console-page-header-copy">
           <h1 id="console-tenants-title">我的租户</h1>
           <p>已合并当前账号的全部有效租户授权，无需再手工配置客户端令牌。</p>
         </div>
@@ -183,13 +182,31 @@ export function ConsoleTenantList() {
 
       {data.grantedTenantCount === 0 ? (
         <ConsoleEmptyState
-          description="当前账号尚未分配 Reply Authority 租户授权。如果你只需使用 CLI、桌面端或本地模型，可直接前往「我的设备」；如需管理招聘租户，请联系管理员开通授权。"
+          action={
+            <div className="console-row-actions">
+              {isAdmin ? (
+                <Link className="console-btn" data-variant="primary" href="/console/admin/grants">
+                  <ShieldCheck size={14} />
+                  前往租户授权
+                </Link>
+              ) : null}
+              <Link
+                className="console-btn"
+                data-variant={isAdmin ? "secondary" : "primary"}
+                href="/console/devices"
+              >
+                <Laptop size={14} />
+                前往我的设备
+              </Link>
+            </div>
+          }
+          description="当前账号尚未分配业务租户授权。如果你只需使用 CLI、桌面端或本机设备，可直接前往「我的设备」；如需管理招聘租户，请联系管理员开通授权。"
           icon={<Building2 size={24} />}
           title="暂未开通租户权限"
         />
       ) : data.tenants.length === 0 && !data.missingReadScope ? (
         <ConsoleEmptyState
-          description="已授权租户目前均未在 Reply Authority 返回配置信息，请稍后重试或联系管理员核对租户 ID。"
+          description="已授权租户目前均未返回配置信息，请稍后重试或联系管理员核对租户 ID。"
           icon={<Inbox size={24} />}
           title="暂无可展示租户"
         />
@@ -207,91 +224,92 @@ export function ConsoleTenantList() {
               </tr>
             </thead>
             <tbody>
-              {data.tenants.map((tenant) => (
-                <tr key={tenant.tenantId}>
-                  <td>
-                    <div className="console-cell-stack">
-                      <strong>{tenantDisplayName(tenant)}</strong>
-                      <small>{tenant.tenantId}</small>
-                    </div>
-                  </td>
-                  <td>
-                    <ConsoleBadge tone={tenant.ready ? "success" : "warning"}>
-                      {tenant.status}
-                    </ConsoleBadge>
-                  </td>
-                  <td>{formatDateTime(tenant.syncedAt)}</td>
-                  <td>
-                    <ConsoleBadge tone="neutral">{bindingCount(tenant)}</ConsoleBadge>
-                  </td>
-                  <td>
-                    <div className="console-scope-chips">
-                      <ConsoleBadge tone={tenant.access.canWrite ? "accent" : "neutral"}>
-                        <ShieldCheck size={12} />
-                        {tenant.access.canWrite ? "配置可写" : "配置只读"}
-                      </ConsoleBadge>
-                      {tenant.access.canSyncBrand ? (
-                        <ConsoleBadge tone="info">品牌同步</ConsoleBadge>
-                      ) : null}
-                      {tenant.access.canReadReplyPolicy ? (
-                        <ConsoleBadge
-                          tone={tenant.access.canWriteReplyPolicy ? "success" : "neutral"}
-                        >
-                          {tenant.access.canWriteReplyPolicy ? "策略可写" : "策略只读"}
+              {data.tenants.map((tenant) => {
+                const tenantStatus = formatTenantStatus(tenant.status, tenant.ready);
+                return (
+                  <tr key={tenant.tenantId}>
+                    <td className="console-nowrap">
+                      <div className="console-cell-stack">
+                        <strong>{tenantDisplayName(tenant)}</strong>
+                        <small className="console-mono">{tenant.tenantId}</small>
+                      </div>
+                    </td>
+                    <td className="console-nowrap">
+                      <ConsoleBadge tone={tenantStatus.tone}>{tenantStatus.label}</ConsoleBadge>
+                    </td>
+                    <td className="console-nowrap">{formatDateTime(tenant.syncedAt)}</td>
+                    <td className="console-nowrap">
+                      <ConsoleBadge tone="neutral">{bindingCount(tenant)}</ConsoleBadge>
+                    </td>
+                    <td>
+                      <div className="console-scope-chips">
+                        <ConsoleBadge tone={tenant.access.canWrite ? "accent" : "neutral"}>
+                          <ShieldCheck size={12} />
+                          {tenant.access.canWrite ? "配置可写" : "配置只读"}
                         </ConsoleBadge>
-                      ) : null}
-                    </div>
-                  </td>
-                  <td>
-                    <div className="console-row-actions">
-                      <Link
-                        className="console-btn"
-                        data-size="sm"
-                        data-variant="secondary"
-                        href={consoleTenantPageUrl(tenant.tenantId)}
-                      >
-                        <ArrowUpRight size={14} />
-                        配置详情
-                      </Link>
-                      {tenant.access.canReadReplyPolicy ? (
+                        {tenant.access.canSyncBrand ? (
+                          <ConsoleBadge tone="info">品牌同步</ConsoleBadge>
+                        ) : null}
+                        {tenant.access.canReadReplyPolicy ? (
+                          <ConsoleBadge
+                            tone={tenant.access.canWriteReplyPolicy ? "success" : "neutral"}
+                          >
+                            {tenant.access.canWriteReplyPolicy ? "策略可写" : "策略只读"}
+                          </ConsoleBadge>
+                        ) : null}
+                      </div>
+                    </td>
+                    <td className="console-nowrap">
+                      <div className="console-row-actions">
                         <Link
                           className="console-btn"
                           data-size="sm"
-                          data-variant="secondary"
-                          href={consoleTenantPageUrl(tenant.tenantId, "reply-policy")}
+                          data-variant="ghost"
+                          href={consoleTenantPageUrl(tenant.tenantId)}
                         >
-                          <Braces size={14} />
-                          回复策略
+                          <ArrowUpRight size={14} />
+                          配置详情
                         </Link>
-                      ) : (
+                        {tenant.access.canReadReplyPolicy ? (
+                          <Link
+                            className="console-btn"
+                            data-size="sm"
+                            data-variant="ghost"
+                            href={consoleTenantPageUrl(tenant.tenantId, "reply-policy")}
+                          >
+                            <Braces size={14} />
+                            回复策略
+                          </Link>
+                        ) : (
+                          <ConsoleButton
+                            disabled
+                            size="sm"
+                            title="当前账号缺少 reply-policy:read 权限"
+                            variant="ghost"
+                          >
+                            <Braces size={14} />
+                            回复策略
+                          </ConsoleButton>
+                        )}
                         <ConsoleButton
-                          disabled
+                          disabled={!tenant.access.canReadBrandSync}
+                          onClick={() => setHistoryTenant(tenant)}
                           size="sm"
-                          title="当前账号缺少 reply-policy:read 权限"
+                          title={
+                            tenant.access.canReadBrandSync
+                              ? "查看同步记录"
+                              : "当前账号缺少查看同步历史权限"
+                          }
                           variant="ghost"
                         >
-                          <Braces size={14} />
-                          回复策略
+                          <History size={14} />
+                          同步记录
                         </ConsoleButton>
-                      )}
-                      <ConsoleButton
-                        disabled={!tenant.access.canReadBrandSync}
-                        onClick={() => setHistoryTenant(tenant)}
-                        size="sm"
-                        title={
-                          tenant.access.canReadBrandSync
-                            ? "查看同步记录"
-                            : "当前账号缺少 brand-sync:read 权限"
-                        }
-                        variant="ghost"
-                      >
-                        <History size={14} />
-                        同步记录
-                      </ConsoleButton>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -361,7 +379,7 @@ function TenantHistoryDrawer({
   return (
     <ConsoleDrawer
       description={tenant ? `${tenantDisplayName(tenant)} · ${tenant.tenantId}` : undefined}
-      headerExtra={<p className="console-page-eyebrow">OPERATION_LOG</p>}
+      headerExtra={<p className="console-page-eyebrow">同步记录</p>}
       onOpenChange={onOpenChange}
       open={tenant !== null}
       side="right"
@@ -453,7 +471,7 @@ function OperationRunDetail({ run }: { run: BrandSyncRunSlice }) {
     <article className={`operator-history-detail ${statusClass(run.tenantResult.status)}`}>
       <div className="operator-history-detail-head">
         <span>
-          <p className="eyebrow">RUN_DETAIL</p>
+          <p className="eyebrow">执行详情</p>
           <h3>{statusLabel(run.tenantResult.status)}</h3>
         </span>
         <strong>{triggerLabel(run.trigger)}</strong>

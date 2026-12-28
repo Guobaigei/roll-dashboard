@@ -20,7 +20,7 @@ import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
 import { ConsoleAlert } from "@/components/console/ui/ConsoleFeedback";
 import { consoleToast } from "@/components/console/ui/ConsoleToast";
 import { RequestOverlay } from "@/components/ui/RequestOverlay";
-import { consoleTenantApiUrl } from "@/lib/console/tenant-links";
+import { consoleTenantApiUrl, consoleTenantPageUrl } from "@/lib/console/tenant-links";
 import type {
   ConsoleBrandSyncResponse,
   ConsoleTenantDetailResponse,
@@ -511,7 +511,7 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
     return null;
   }
 
-  const { tenant, canWrite, canSyncBrand } = data;
+  const { tenant, access, canWrite, canSyncBrand } = data;
 
   return (
     <section
@@ -523,16 +523,45 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
         active={saving || syncingBrand}
         label={saving ? "正在保存租户配置" : "正在同步数据"}
       />
-      <Link className="operator-back-link" href="/console/tenants">
-        <ArrowLeft size={15} />
-        返回租户列表
-      </Link>
+      <div className="console-tenant-subnav">
+        <Link className="operator-back-link" href="/console/tenants" style={{ marginBottom: 0 }}>
+          <ArrowLeft size={15} />
+          返回租户列表
+        </Link>
+        <nav aria-label="当前租户页面切换" className="console-tenant-subnav-links">
+          <Link
+            aria-current="page"
+            className="console-tenant-subnav-tab"
+            href={consoleTenantPageUrl(tenantId)}
+          >
+            基础配置
+          </Link>
+          {access.canReadReplyPolicy ? (
+            <Link
+              className="console-tenant-subnav-tab"
+              href={consoleTenantPageUrl(tenantId, "reply-policy")}
+            >
+              <Braces size={13} />
+              回复策略
+            </Link>
+          ) : (
+            <span
+              aria-disabled="true"
+              className="console-tenant-subnav-tab"
+              title="当前账号暂未开通回复策略读取权限"
+            >
+              <Braces size={13} />
+              回复策略
+            </span>
+          )}
+        </nav>
+      </div>
 
       <div className="operator-hero operator-hero-row">
         <div>
-          <p className="eyebrow">TENANT_CONFIG</p>
+          <p className="eyebrow">租户配置</p>
           <h1 id="tenant-detail-title">{tenant.displayName || tenant.tenantId || tenantId}</h1>
-          <p>{tenant.tenantId}</p>
+          <p className="console-mono">{tenant.tenantId}</p>
         </div>
         <div
           className={canWrite ? "operator-access-card writable" : "operator-access-card readonly"}
@@ -647,49 +676,72 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
 
       <div className="operator-detail-grid">
         <article className="operator-panel operator-form operator-detail-panel">
-          <div className="operator-panel-title">基础配置</div>
+          <div className="operator-panel-head">
+            <div className="operator-panel-title">基础配置</div>
+            <p className="operator-panel-desc">用于后台展示与多品牌场景下的默认兜底识别。</p>
+          </div>
           <label>
             <span>显示名</span>
             <input
               disabled={!canWrite || saving}
               onChange={(event) => applyForm({ ...form, displayName: event.target.value })}
+              placeholder="例如：成都刘姐餐饮"
               value={form.displayName}
             />
           </label>
           <label>
-            <span>默认品牌</span>
+            <span>默认品牌（选填）</span>
             <input
               disabled={!canWrite || saving}
               onChange={(event) =>
                 applyForm({ ...form, preferredDefaultBrandName: event.target.value })
               }
+              placeholder="例如：成都你六姐"
               value={form.preferredDefaultBrandName}
             />
+            <small className="operator-field-hint">
+              租户同步了多个品牌且候选人未指定品牌时，优先按此品牌匹配岗位。
+            </small>
           </label>
         </article>
 
         <article className="operator-panel operator-form operator-detail-panel">
-          <div className="operator-panel-title">Boss 绑定</div>
-          <div className="operator-list-editor">
+          <div className="operator-panel-head">
+            <div className="operator-panel-title operator-panel-title-row">
+              <span>Boss 绑定</span>
+              <small>Boss 直聘 · zhipin</small>
+            </div>
+            <p className="operator-panel-desc">
+              用于将招聘账号路由到当前租户并防串号；用户名跨租户唯一，账号 ID 为预留项可留空。
+            </p>
+          </div>
+          <div className="operator-list-editor operator-binding-list">
             {form.recruiters.map((recruiter, index) => (
               <div className="operator-binding-row" key={recruiter.id}>
-                <input disabled value="zhipin" />
-                <input
-                  disabled={!canWrite || saving}
-                  onChange={(event) => updateRecruiter(index, "username", event.target.value)}
-                  placeholder="Boss 用户名"
-                  value={recruiter.username}
-                />
-                <input
-                  disabled={!canWrite || saving}
-                  onChange={(event) => updateRecruiter(index, "accountId", event.target.value)}
-                  placeholder="accountId 可选"
-                  value={recruiter.accountId ?? ""}
-                />
+                <label className="operator-binding-field">
+                  <span className="operator-binding-label">Boss 用户名</span>
+                  <input
+                    disabled={!canWrite || saving}
+                    onChange={(event) => updateRecruiter(index, "username", event.target.value)}
+                    placeholder="例如：liujie-hr"
+                    value={recruiter.username}
+                  />
+                </label>
+                <label className="operator-binding-field">
+                  <span className="operator-binding-label">账号 ID（选填）</span>
+                  <input
+                    disabled={!canWrite || saving}
+                    onChange={(event) => updateRecruiter(index, "accountId", event.target.value)}
+                    placeholder="可留空"
+                    value={recruiter.accountId ?? ""}
+                  />
+                </label>
                 <button
+                  aria-label="删除此条 Boss 绑定"
                   className="operator-icon-btn"
                   disabled={!canWrite || saving}
                   onClick={() => removeRecruiter(index)}
+                  title="删除"
                   type="button"
                 >
                   <Trash2 size={15} />
@@ -709,6 +761,7 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
         </article>
 
         <ListEditor
+          description="点击「同步数据」时用于筛选匹配的客户品牌，可填写多个简称。"
           disabled={!canWrite || saving}
           label="品牌别名"
           onAdd={() => addListField("brandAliasList")}
@@ -719,6 +772,7 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
         />
 
         <ListEditor
+          description="点击「同步数据」时用于限定门店城市范围，建议与品牌别名配合填写。"
           disabled={!canWrite || saving}
           label="城市"
           onAdd={() => addListField("cityNames")}
@@ -733,6 +787,7 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
 }
 
 function ListEditor({
+  description,
   disabled,
   label,
   onAdd,
@@ -741,6 +796,7 @@ function ListEditor({
   placeholder,
   values,
 }: {
+  description?: string;
   disabled: boolean;
   label: string;
   onAdd: () => void;
@@ -753,23 +809,29 @@ function ListEditor({
 
   return (
     <article className="operator-panel operator-form operator-list-panel">
-      <div className="operator-panel-title operator-panel-title-row">
-        <span>{label}</span>
-        <small>{filledCount}</small>
+      <div className="operator-panel-head">
+        <div className="operator-panel-title operator-panel-title-row">
+          <span>{label}</span>
+          <small>{filledCount}</small>
+        </div>
+        {description ? <p className="operator-panel-desc">{description}</p> : null}
       </div>
       <div className="operator-list-editor">
         {values.map((item, index) => (
           <div className="operator-list-row" key={item.id}>
             <input
+              aria-label={label}
               disabled={disabled}
               onChange={(event) => onChange(index, event.target.value)}
               placeholder={placeholder}
               value={item.value}
             />
             <button
+              aria-label={`删除${label}`}
               className="operator-icon-btn"
               disabled={disabled}
               onClick={() => onRemove(index)}
+              title="删除"
               type="button"
             >
               <Trash2 size={15} />

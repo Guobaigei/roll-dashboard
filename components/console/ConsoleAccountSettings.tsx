@@ -6,16 +6,20 @@ import {
   Laptop,
   Loader2,
   LogOut,
+  Monitor,
   MonitorSmartphone,
+  Moon,
   RefreshCw,
   Save,
   ShieldCheck,
+  Sun,
   Terminal,
   UserRound,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
+import { useConsoleTheme } from "@/components/console/ConsoleThemeProvider";
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
 import {
@@ -34,6 +38,8 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/console/ui/Cons
 import { consoleToast } from "@/components/console/ui/ConsoleToast";
 import type { ActiveAuthSessionItem } from "@/lib/db/auth-sessions";
 import type { SafeOperatorUser } from "@/lib/db/operator-users";
+import { parseClientDeviceLabel } from "@/lib/format/client-device";
+import { formatRoleLabel } from "@/lib/format/console-labels";
 import { formatDateTime } from "@/lib/format/date-time";
 import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
@@ -61,6 +67,7 @@ function clientMeta(session: ActiveAuthSessionItem): {
 
 export function ConsoleAccountSettings() {
   const router = useRouter();
+  const { preference, systemTheme, mounted, setPreference } = useConsoleTheme();
   const [activeTab, setActiveTab] = useState<AccountTabId>("profile");
 
   // Profile state
@@ -294,14 +301,21 @@ export function ConsoleAccountSettings() {
   }
 
   const otherSessionCount = sessions.filter((session) => !session.isCurrent).length;
+  const isProfileDirty = Boolean(
+    user &&
+      (displayName.trim() !== user.displayName ||
+        phone.trim() !== (user.phone ?? "") ||
+        email.trim() !== (user.email ?? "") ||
+        bossUsername.trim() !== (user.bossUsername ?? "")),
+  );
+  const passwordMismatch = confirmPassword.length > 0 && newPassword !== confirmPassword;
 
   return (
     <section className="console-page" aria-labelledby="console-account-title">
       <header className="console-page-header">
-        <div>
-          <p className="console-page-eyebrow">ACCOUNT_SECURITY</p>
+        <div className="console-page-header-copy">
           <h1 id="console-account-title">账号与安全</h1>
-          <p>管理个人资料、登录密码以及 Web / Roll CLI / Roll Desktop 的活跃登录会话。</p>
+          <p>管理个人资料、控制台外观、登录密码以及 Web、终端与桌面端的活跃会话。</p>
         </div>
         <div className="console-metrics">
           <div className="console-metric-card">
@@ -309,7 +323,7 @@ export function ConsoleAccountSettings() {
             <span>活跃会话</span>
           </div>
           <div className="console-metric-card">
-            <strong>{user?.role ?? "—"}</strong>
+            <strong>{formatRoleLabel(user?.role)}</strong>
             <span>账号角色</span>
           </div>
         </div>
@@ -337,62 +351,120 @@ export function ConsoleAccountSettings() {
         </TabsList>
 
         <TabsPanel className="console-tabs-panel" value="profile">
-          <div className="console-card">
-            {profileLoading ? (
-              <div className="console-empty-card">
-                <Loader2 className="spin" size={18} />
-                <p>正在加载个人资料...</p>
+          <div className="console-form-stack" style={{ gap: 18 }}>
+            <div className="console-card">
+              {profileLoading ? (
+                <div className="console-empty-card">
+                  <Loader2 className="spin" size={18} />
+                  <p>正在加载个人资料...</p>
+                </div>
+              ) : (
+                <form className="console-form-stack" onSubmit={saveProfile}>
+                  <div className="console-form-grid">
+                    <ConsoleField label="显示名称">
+                      <ConsoleInput
+                        disabled={profileSaving}
+                        onValueChange={setDisplayName}
+                        required
+                        value={displayName}
+                      />
+                    </ConsoleField>
+                    <ConsoleField description="推荐作为主登录方式" label="手机号（主）">
+                      <ConsoleInput
+                        autoComplete="tel"
+                        disabled={profileSaving}
+                        onValueChange={setPhone}
+                        placeholder="13800000000"
+                        value={phone}
+                      />
+                    </ConsoleField>
+                    <ConsoleField description="可选，用于兼容邮箱登录" label="邮箱">
+                      <ConsoleInput
+                        autoComplete="email"
+                        disabled={profileSaving}
+                        onValueChange={setEmail}
+                        placeholder="name@company.com"
+                        type="email"
+                        value={email}
+                      />
+                    </ConsoleField>
+                    <ConsoleField description="运营场景个人资料标识，可选" label="Boss 用户名">
+                      <ConsoleInput
+                        disabled={profileSaving}
+                        onValueChange={setBossUsername}
+                        placeholder="未绑定可留空"
+                        value={bossUsername}
+                      />
+                    </ConsoleField>
+                  </div>
+
+                  {profileError ? <ConsoleAlert tone="error">{profileError}</ConsoleAlert> : null}
+
+                  <div className="console-row-actions">
+                    <ConsoleButton
+                      disabled={profileSaving || !isProfileDirty}
+                      type="submit"
+                      variant="primary"
+                    >
+                      {profileSaving ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
+                      保存资料
+                    </ConsoleButton>
+                    {!isProfileDirty && !profileSaving ? (
+                      <span style={{ fontSize: 12, color: "var(--fg-dim)" }}>当前资料已是最新</span>
+                    ) : null}
+                  </div>
+                </form>
+              )}
+            </div>
+
+            <div className="console-card console-theme-card">
+              <div className="console-theme-card-head">
+                <h2>控制台外观</h2>
+                <p>选择管理控制台的浅色或深色主题；官网首页保持原有风格不受影响。</p>
               </div>
-            ) : (
-              <form className="console-form-stack" onSubmit={saveProfile}>
-                <div className="console-form-grid">
-                  <ConsoleField label="显示名称">
-                    <ConsoleInput
-                      disabled={profileSaving}
-                      onValueChange={setDisplayName}
-                      required
-                      value={displayName}
-                    />
-                  </ConsoleField>
-                  <ConsoleField description="推荐作为主登录方式" label="手机号（主）">
-                    <ConsoleInput
-                      autoComplete="tel"
-                      disabled={profileSaving}
-                      onValueChange={setPhone}
-                      placeholder="13800000000"
-                      value={phone}
-                    />
-                  </ConsoleField>
-                  <ConsoleField description="可选，用于兼容邮箱登录" label="邮箱">
-                    <ConsoleInput
-                      autoComplete="email"
-                      disabled={profileSaving}
-                      onValueChange={setEmail}
-                      placeholder="name@company.com"
-                      type="email"
-                      value={email}
-                    />
-                  </ConsoleField>
-                  <ConsoleField description="运营场景个人资料标识，可选" label="Boss 用户名">
-                    <ConsoleInput
-                      disabled={profileSaving}
-                      onValueChange={setBossUsername}
-                      placeholder="未绑定可留空"
-                      value={bossUsername}
-                    />
-                  </ConsoleField>
-                </div>
-
-                {profileError ? <ConsoleAlert tone="error">{profileError}</ConsoleAlert> : null}
-
-                <div>
-                  <ConsoleButton disabled={profileSaving} type="submit" variant="primary">
-                    {profileSaving ? <Loader2 className="spin" size={15} /> : <Save size={15} />}
-                    保存资料
-                  </ConsoleButton>
-                </div>
-              </form>
-            )}
+              <fieldset aria-label="控制台外观模式" className="console-theme-options">
+                <button
+                  aria-pressed={preference === "system"}
+                  className="console-theme-option"
+                  onClick={() => setPreference("system")}
+                  type="button"
+                >
+                  <span className="console-theme-option-top">
+                    <Monitor size={15} />
+                    <span>跟随系统</span>
+                  </span>
+                  <small>
+                    {mounted
+                      ? `当前系统为${systemTheme === "dark" ? "深色" : "浅色"}外观`
+                      : "自动匹配操作系统外观"}
+                  </small>
+                </button>
+                <button
+                  aria-pressed={preference === "light"}
+                  className="console-theme-option"
+                  onClick={() => setPreference("light")}
+                  type="button"
+                >
+                  <span className="console-theme-option-top">
+                    <Sun size={15} />
+                    <span>浅色模式</span>
+                  </span>
+                  <small>明亮清爽，适合日间高频办公与表格阅读</small>
+                </button>
+                <button
+                  aria-pressed={preference === "dark"}
+                  className="console-theme-option"
+                  onClick={() => setPreference("dark")}
+                  type="button"
+                >
+                  <span className="console-theme-option-top">
+                    <Moon size={15} />
+                    <span>深色模式</span>
+                  </span>
+                  <small>低眩光沉静视觉，适合弱光环境专注操作</small>
+                </button>
+              </fieldset>
+            </div>
           </div>
         </TabsPanel>
 
@@ -420,7 +492,10 @@ export function ConsoleAccountSettings() {
                   value={newPassword}
                 />
               </ConsoleField>
-              <ConsoleField label="确认新密码">
+              <ConsoleField
+                error={passwordMismatch ? "两次输入的新密码不一致" : undefined}
+                label="确认新密码"
+              >
                 <ConsolePasswordField
                   autoComplete="new-password"
                   disabled={passwordSaving}
@@ -513,13 +588,18 @@ export function ConsoleAccountSettings() {
                     {sessions.map((session) => {
                       const meta = clientMeta(session);
                       const Icon = meta.icon;
+                      const parsedDevice = parseClientDeviceLabel(
+                        session.deviceName,
+                        session.clientType,
+                        session.clientId,
+                      );
 
                       return (
                         <tr key={session.id}>
                           <td>
                             <div className="console-cell-stack">
-                              <strong>
-                                {session.deviceName || session.clientId}
+                              <strong title={parsedDevice.rawDetail ?? undefined}>
+                                {parsedDevice.label}
                                 {session.isCurrent ? (
                                   <span style={{ marginLeft: 8 }}>
                                     <ConsoleBadge tone="success">当前会话</ConsoleBadge>
@@ -529,21 +609,21 @@ export function ConsoleAccountSettings() {
                               <small>{session.clientId}</small>
                             </div>
                           </td>
-                          <td>
+                          <td className="console-nowrap">
                             <ConsoleBadge tone={meta.tone}>
                               <Icon size={12} />
                               {meta.label}
                             </ConsoleBadge>
                           </td>
-                          <td>{formatDateTime(session.lastUsedAt)}</td>
-                          <td>{formatDateTime(session.createdAt)}</td>
-                          <td>{formatDateTime(session.expiresAt)}</td>
-                          <td>
+                          <td className="console-nowrap">{formatDateTime(session.lastUsedAt)}</td>
+                          <td className="console-nowrap">{formatDateTime(session.createdAt)}</td>
+                          <td className="console-nowrap">{formatDateTime(session.expiresAt)}</td>
+                          <td className="console-nowrap">
                             <ConsoleButton
                               disabled={revoking}
                               onClick={() => setRevokeTarget(session)}
                               size="sm"
-                              variant={session.isCurrent ? "secondary" : "danger"}
+                              variant={session.isCurrent ? "ghost" : "danger"}
                             >
                               <LogOut size={14} />
                               {session.isCurrent ? "退出当前" : "踢下线"}

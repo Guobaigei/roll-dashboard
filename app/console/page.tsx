@@ -1,7 +1,13 @@
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { getCurrentUser } from "@/lib/auth/current-user";
-import { userHasGrantedTenants } from "@/lib/console/tenant-access";
+import {
+  CONSOLE_ONBOARDED_COOKIE_NAME,
+  hasUserCompletedOnboarding,
+  resolveDefaultWorkspace,
+} from "@/lib/console/onboarding";
+import { getEffectiveReplyAuthorityGrantForUser } from "@/lib/db/reply-authority-grants";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +17,13 @@ export default async function ConsoleIndexPage() {
     redirect("/login");
   }
 
-  const hasTenants = await userHasGrantedTenants(user.id);
-  redirect(hasTenants ? "/console/tenants" : "/console/devices");
+  const cookieStore = await cookies();
+  const onboardedCookie = cookieStore.get(CONSOLE_ONBOARDED_COOKIE_NAME)?.value;
+  if (!hasUserCompletedOnboarding(onboardedCookie, user.id)) {
+    redirect("/console/welcome");
+  }
+
+  const grant = await getEffectiveReplyAuthorityGrantForUser(user.id);
+  const destination = resolveDefaultWorkspace(user.role, grant.tenantIds.length);
+  redirect(destination.href);
 }

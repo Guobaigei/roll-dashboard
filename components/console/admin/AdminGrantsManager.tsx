@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Loader2, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
+import { Check, Eye, Loader2, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
@@ -21,6 +21,7 @@ import {
   ComboboxValue,
 } from "@/components/console/ui/ConsoleCombobox";
 import { ConsoleDialog } from "@/components/console/ui/ConsoleDialog";
+import { ConsoleDrawer } from "@/components/console/ui/ConsoleDrawer";
 import {
   ConsoleAlert,
   ConsoleBadge,
@@ -47,6 +48,11 @@ import type {
   AdminTenantCatalogResponse,
   AdminUserSummary,
 } from "@/lib/console/admin-types";
+import {
+  formatRoleLabel,
+  formatScopeLabel,
+  REPLY_AUTHORITY_SCOPE_LABELS,
+} from "@/lib/format/console-labels";
 import { formatDateTime } from "@/lib/format/date-time";
 import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
@@ -62,20 +68,6 @@ function buildGrantsUrl(userFilter: string, withRevoked: boolean) {
   const query = params.toString();
   return query ? `/api/admin/reply-authority-grants?${query}` : "/api/admin/reply-authority-grants";
 }
-
-const SCOPE_LABELS: Record<ReplyAuthorityAuthScope, string> = {
-  "tenant-config:read": "读取租户配置",
-  "tenant-config:write": "修改租户配置",
-  "brand-config:read": "读取品牌数据",
-  "brand-sync:read": "查看同步历史",
-  "brand-sync:write": "触发品牌同步",
-  "reply-policy:read": "读取回复策略",
-  "reply-policy:write": "修改回复策略",
-  "reply-policy:validate": "校验策略补丁",
-  "reply-policy:preview": "预览回复效果",
-  "reply-policy:judge": "评测回复策略",
-  "reply-feedback:write": "上报智能回复反馈",
-};
 
 const SCOPE_PRESETS: ReadonlyArray<{
   label: string;
@@ -107,6 +99,56 @@ const SCOPE_PRESETS: ReadonlyArray<{
   },
 ];
 
+const SCOPE_GROUPS: ReadonlyArray<{
+  label: string;
+  scopes: readonly ReplyAuthorityAuthScope[];
+}> = [
+  {
+    label: "租户与品牌数据",
+    scopes: [
+      "tenant-config:read",
+      "tenant-config:write",
+      "brand-config:read",
+      "brand-sync:read",
+      "brand-sync:write",
+    ],
+  },
+  {
+    label: "回复策略管理",
+    scopes: [
+      "reply-policy:read",
+      "reply-policy:write",
+      "reply-policy:validate",
+      "reply-policy:preview",
+      "reply-policy:judge",
+    ],
+  },
+  {
+    label: "智能回复执行",
+    scopes: ["reply-feedback:write"],
+  },
+];
+
+function groupGrantScopes(scopes: readonly string[]) {
+  const assigned = new Set<string>();
+  const groups: Array<{ label: string; scopes: string[] }> = [];
+
+  for (const group of SCOPE_GROUPS) {
+    const matched = group.scopes.filter((scope) => scopes.includes(scope));
+    if (matched.length > 0) {
+      groups.push({ label: group.label, scopes: [...matched] });
+      for (const scope of matched) assigned.add(scope);
+    }
+  }
+
+  const remaining = scopes.filter((scope) => !assigned.has(scope));
+  if (remaining.length > 0) {
+    groups.push({ label: "其他权限", scopes: remaining });
+  }
+
+  return groups;
+}
+
 export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }) {
   const [grants, setGrants] = useState<AdminGrantListItem[]>([]);
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
@@ -133,6 +175,7 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
 
   const [targetUserExistingGrant, setTargetUserExistingGrant] =
     useState<EffectiveReplyAuthorityGrant | null>(null);
+  const [detailGrantId, setDetailGrantId] = useState<string | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<AdminGrantListItem | null>(null);
   const [revoking, setRevoking] = useState(false);
 
@@ -356,6 +399,16 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
     () => grants.filter((grant) => grant.revokedAt === null).length,
     [grants],
   );
+  const detailGrant = useMemo(
+    () => (detailGrantId ? (grants.find((grant) => grant.id === detailGrantId) ?? null) : null),
+    [grants, detailGrantId],
+  );
+  const detailScopeGroups = useMemo(
+    () => (detailGrant ? groupGrantScopes(detailGrant.scopes) : []),
+    [detailGrant],
+  );
+  const hasActiveFilters =
+    selectedUserFilter !== "all" || tenantSearch.trim().length > 0 || includeRevoked;
 
   function openCreateDialog() {
     const canPreselect =
@@ -436,7 +489,11 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
       if (!response.ok) {
         throw new Error(await readApiError(response));
       }
+      const revokedId = revokeTarget.id;
       setRevokeTarget(null);
+      if (detailGrantId === revokedId && !includeRevoked) {
+        setDetailGrantId(null);
+      }
       consoleToast.success("授权记录已吊销");
       await loadGrants(selectedUserFilter, includeRevoked, true);
     } catch (revokeError) {
@@ -449,10 +506,11 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
   return (
     <section className="console-page" aria-labelledby="admin-grants-title">
       <header className="console-page-header">
-        <div>
-          <p className="console-page-eyebrow">ADMIN_GRANTS</p>
-          <h1 id="admin-grants-title">Reply Authority 租户授权</h1>
-          <p>管理 Roll 账号可访问的招聘租户与操作权限。CLI、桌面端与后台均实时按此授权签发短票。</p>
+        <div className="console-page-header-copy">
+          <h1 id="admin-grants-title">租户访问授权</h1>
+          <p>
+            管理 Roll 账号可访问的招聘租户与操作权限。CLI、桌面端与后台均实时按此授权签发短期凭证。
+          </p>
         </div>
         <div className="console-metrics">
           <div className="console-metric-card">
@@ -499,7 +557,7 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
               void loadGrants(selectedUserFilter, includeRevoked, true);
             }}
             size="sm"
-            variant="secondary"
+            variant="ghost"
           >
             <RefreshCw className={refreshing ? "spin" : undefined} size={14} />
             刷新
@@ -532,8 +590,8 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
               </div>
               <div className="console-scope-chips">
                 {selectedUserMerged.scopes.map((scope) => (
-                  <ConsoleBadge key={scope} tone="info">
-                    {scope}
+                  <ConsoleBadge key={scope} title={scope} tone="info">
+                    {formatScopeLabel(scope)}
                   </ConsoleBadge>
                 ))}
               </div>
@@ -550,12 +608,27 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
       ) : filteredGrants.length === 0 ? (
         <ConsoleEmptyState
           action={
-            <ConsoleButton onClick={openCreateDialog} variant="primary">
-              <Plus size={14} />
-              新增租户授权
-            </ConsoleButton>
+            <div className="console-row-actions">
+              {hasActiveFilters ? (
+                <ConsoleButton
+                  onClick={() => {
+                    setSelectedUserFilter("all");
+                    setTenantSearch("");
+                    setIncludeRevoked(false);
+                  }}
+                  size="sm"
+                  variant="secondary"
+                >
+                  重置筛选
+                </ConsoleButton>
+              ) : null}
+              <ConsoleButton onClick={openCreateDialog} size="sm" variant="primary">
+                <Plus size={14} />
+                新增租户授权
+              </ConsoleButton>
+            </div>
           }
-          description="当前筛选条件下没有 Reply Authority 租户授权记录。"
+          description="当前筛选条件下没有租户授权记录。"
           icon={<ShieldCheck size={22} />}
           title="暂无授权记录"
         />
@@ -598,12 +671,20 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
                       ) : (
                         <>
                           {grant.scopes.slice(0, 4).map((scope) => (
-                            <ConsoleBadge key={scope} tone="info">
-                              {scope}
+                            <ConsoleBadge key={scope} title={scope} tone="info">
+                              {formatScopeLabel(scope)}
                             </ConsoleBadge>
                           ))}
                           {grant.scopes.length > 4 ? (
-                            <ConsoleBadge tone="neutral">+{grant.scopes.length - 4}</ConsoleBadge>
+                            <button
+                              aria-label={`查看全部 ${grant.scopes.length} 项权限`}
+                              className="console-scope-more-btn"
+                              onClick={() => setDetailGrantId(grant.id)}
+                              title={`点击查看全部 ${grant.scopes.length} 项权限明细`}
+                              type="button"
+                            >
+                              +{grant.scopes.length - 4}
+                            </button>
                           ) : null}
                         </>
                       )}
@@ -622,17 +703,27 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
                       ) : null}
                     </div>
                   </td>
-                  <td>{formatDateTime(grant.createdAt)}</td>
-                  <td>
-                    <ConsoleButton
-                      disabled={Boolean(grant.revokedAt)}
-                      onClick={() => setRevokeTarget(grant)}
-                      size="sm"
-                      variant="danger"
-                    >
-                      <Trash2 size={14} />
-                      吊销
-                    </ConsoleButton>
+                  <td className="console-nowrap">{formatDateTime(grant.createdAt)}</td>
+                  <td className="console-nowrap">
+                    <div className="console-row-actions">
+                      <ConsoleButton
+                        onClick={() => setDetailGrantId(grant.id)}
+                        size="sm"
+                        variant="ghost"
+                      >
+                        <Eye size={14} />
+                        详情
+                      </ConsoleButton>
+                      <ConsoleButton
+                        disabled={Boolean(grant.revokedAt)}
+                        onClick={() => setRevokeTarget(grant)}
+                        size="sm"
+                        variant="danger"
+                      >
+                        <Trash2 size={14} />
+                        吊销
+                      </ConsoleButton>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -822,8 +913,10 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
                   key={scope}
                   label={
                     <span>
-                      <strong>{SCOPE_LABELS[scope]}</strong>{" "}
-                      <small style={{ color: "var(--fg-dim)" }}>{scope}</small>
+                      <strong>{REPLY_AUTHORITY_SCOPE_LABELS[scope]}</strong>{" "}
+                      <small className="console-mono" style={{ color: "var(--fg-dim)" }}>
+                        {scope}
+                      </small>
                     </span>
                   }
                   onCheckedChange={(checked) => toggleScope(scope, checked)}
@@ -844,6 +937,117 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
           {createError ? <ConsoleAlert tone="error">{createError}</ConsoleAlert> : null}
         </form>
       </ConsoleDialog>
+
+      {/* Grant Detail Drawer */}
+      <ConsoleDrawer
+        description={
+          detailGrant
+            ? `${detailGrant.userIdentifier} · ${formatRoleLabel(detailGrant.userRole)}`
+            : undefined
+        }
+        headerExtra={<p className="console-page-eyebrow">授权详情</p>}
+        onOpenChange={(open) => {
+          if (!open) setDetailGrantId(null);
+        }}
+        open={detailGrant !== null}
+        side="right"
+        title={detailGrant ? detailGrant.userDisplayName : "授权详情"}
+      >
+        {detailGrant ? (
+          <div className="console-form-stack">
+            <section className="console-detail-section">
+              <h3>基本信息</h3>
+              <dl className="console-kv-list">
+                <div>
+                  <dt>授权状态</dt>
+                  <dd>
+                    <ConsoleBadge tone={detailGrant.revokedAt ? "danger" : "success"}>
+                      {detailGrant.revokedAt ? "已吊销" : "生效中"}
+                    </ConsoleBadge>
+                  </dd>
+                </div>
+                <div>
+                  <dt>授予人</dt>
+                  <dd>{detailGrant.grantedByDisplayName || "系统 / 历史记录"}</dd>
+                </div>
+                <div>
+                  <dt>创建时间</dt>
+                  <dd>{formatDateTime(detailGrant.createdAt)}</dd>
+                </div>
+                {detailGrant.revokedAt ? (
+                  <div>
+                    <dt>吊销时间</dt>
+                    <dd>{formatDateTime(detailGrant.revokedAt)}</dd>
+                  </div>
+                ) : (
+                  <div>
+                    <dt>记录 ID</dt>
+                    <dd className="console-mono">{detailGrant.id}</dd>
+                  </div>
+                )}
+              </dl>
+              <div className="console-grant-detail-note">
+                <span>备注</span>
+                <p>{detailGrant.note || "无备注"}</p>
+              </div>
+            </section>
+
+            <section className="console-detail-section">
+              <h3>授权租户（{detailGrant.tenantIds.length}）</h3>
+              <div className="console-grant-tenant-list">
+                {detailGrant.tenantIds.map((tenantId) => {
+                  const catalogItem = tenantCatalogItems.find((item) => item.tenantId === tenantId);
+                  return (
+                    <div className="console-grant-tenant-item" key={tenantId}>
+                      <strong>{catalogItem?.displayName || tenantId}</strong>
+                      <code className="console-mono">{tenantId}</code>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section className="console-detail-section">
+              <h3>完整权限 Scopes（{detailGrant.scopes.length} 项）</h3>
+              {detailGrant.scopes.length === 0 ? (
+                <p style={{ margin: 0, fontSize: 13, color: "var(--fg-muted)" }}>
+                  仅基础生成权限，未附加租户配置、数据同步或回复策略管理权限。
+                </p>
+              ) : (
+                <div className="console-scope-detail-groups">
+                  {detailScopeGroups.map((group) => (
+                    <div className="console-scope-detail-group" key={group.label}>
+                      <span className="console-scope-detail-group-title">{group.label}</span>
+                      <div className="console-scope-detail-list">
+                        {group.scopes.map((scope) => (
+                          <div className="console-scope-detail-row" key={scope}>
+                            <strong>{formatScopeLabel(scope)}</strong>
+                            <code className="console-mono">{scope}</code>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {!detailGrant.revokedAt ? (
+              <div className="console-grant-detail-footer">
+                <span>吊销后，该条授权将立即停止参与短期凭证签发。</span>
+                <ConsoleButton
+                  onClick={() => setRevokeTarget(detailGrant)}
+                  size="sm"
+                  variant="danger"
+                >
+                  <Trash2 size={14} />
+                  吊销此授权
+                </ConsoleButton>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </ConsoleDrawer>
 
       {/* Revoke Grant Confirmation */}
       <ConfirmDialog
