@@ -6,8 +6,10 @@ import { CreateReplyAuthorityGrantSchema } from "@/lib/auth/reply-authority-exch
 import { parseJsonBody } from "@/lib/auth/request-auth";
 import {
   createReplyAuthorityGrant,
+  listReplyAuthorityGrantsPage,
   listReplyAuthorityGrantsWithUsers,
 } from "@/lib/db/reply-authority-grants";
+import { hasPaginationQuery, parsePaginationParams } from "@/lib/http/pagination";
 import { handleRouteError, jsonOk } from "@/lib/http/responses";
 
 export const runtime = "nodejs";
@@ -18,9 +20,25 @@ const UserIdQuerySchema = z.string().uuid("无效的 userId 查询参数");
 export async function GET(request: NextRequest) {
   try {
     await requireAdminRequest(request);
-    const rawUserId = request.nextUrl.searchParams.get("userId");
+    const params = request.nextUrl.searchParams;
+    const rawUserId = params.get("userId");
     const userId = rawUserId ? UserIdQuerySchema.parse(rawUserId) : undefined;
-    const includeRevoked = request.nextUrl.searchParams.get("includeRevoked") === "true";
+    const includeRevoked = params.get("includeRevoked") === "true";
+    const q = params.get("q")?.trim() || undefined;
+
+    if (hasPaginationQuery(params) || q) {
+      const { page, pageSize } = parsePaginationParams(params);
+      const result = await listReplyAuthorityGrantsPage({
+        userId,
+        includeRevoked,
+        q,
+        page,
+        pageSize,
+      });
+      return jsonOk(result, {
+        headers: { "Cache-Control": "no-store" },
+      });
+    }
 
     const grants = await listReplyAuthorityGrantsWithUsers({ userId, includeRevoked });
     return jsonOk(

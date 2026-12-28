@@ -67,6 +67,8 @@ export type BrandSyncTenantResult = {
   usedJobListUrl?: string;
   brandAliases?: string[];
   reason?: string;
+  errorType?: string;
+  errorMessage?: string;
   error?: string;
 };
 

@@ -17,7 +17,23 @@ import type {
 } from "@/lib/console/admin-types";
 import { prisma } from "@/lib/db/prisma";
 import { AppError } from "@/lib/http/errors";
+import { buildPaginationMeta, type PaginationMeta } from "@/lib/http/pagination";
 import { isUuid } from "@/lib/validation/uuid";
+
+export type AdminUserStatusFilter = RollUserStatus | "pending_setup";
+
+export type AdminUsersPageSummary = {
+  totalUsers: number;
+  activeUsers: number;
+  pendingSetupUsers: number;
+  activeAdmins: number;
+};
+
+export type AdminUsersPageResult = {
+  users: AdminUserSummary[];
+  pagination: PaginationMeta;
+  summary: AdminUsersPageSummary;
+};
 
 const DEFAULT_SETUP_LINK_EXPIRES_DAYS = 7;
 
@@ -114,13 +130,18 @@ function toAdminUserSummary(
   };
 }
 
-export async function listAdminUsers(filters?: {
+function buildAdminUserWhere(filters?: {
   q?: string;
   role?: RollUserRole;
-  status?: RollUserStatus;
-}): Promise<AdminUserSummary[]> {
-  const now = new Date();
+  status?: AdminUserStatusFilter;
+}) {
   const query = filters?.q?.trim();
+  const statusWhere =
+    filters?.status === "pending_setup"
+      ? { status: "active", passwordHash: null }
+      : filters?.status
+        ? { status: filters.status }
+        : {};
   const searchWhere = query
     ? {
         OR: [
@@ -140,63 +161,77 @@ export async function listAdminUsers(filters?: {
       }
     : {};
 
+  return {
+    ...(filters?.role ? { role: filters.role } : {}),
+    ...statusWhere,
+    ...searchWhere,
+  };
+}
+
+function buildAdminUserInclude(now: Date) {
+  return {
+    identities: {
+      orderBy: [{ isPrimary: "desc" as const }, { createdAt: "asc" as const }],
+    },
+    recruiterBindings: {
+      orderBy: [{ isPrimary: "desc" as const }, { createdAt: "asc" as const }],
+      take: 1,
+    },
+    replyAuthorityGrants: {
+      where: { revokedAt: null },
+      select: {
+        id: true,
+        tenantIds: true,
+        scopes: true,
+        note: true,
+        revokedAt: true,
+        createdAt: true,
+      },
+    },
+    authSessions: {
+      where: { revokedAt: null, expiresAt: { gt: now } },
+      select: {
+        id: true,
+        clientType: true,
+        clientId: true,
+        deviceName: true,
+        lastUsedAt: true,
+        expiresAt: true,
+        createdAt: true,
+      },
+    },
+    companionWorkspaces: {
+      where: { revokedAt: null },
+      select: {
+        id: true,
+        workspaceId: true,
+        deviceName: true,
+        platform: true,
+        status: true,
+        enrolledAt: true,
+        lastSyncedAt: true,
+      },
+    },
+    passwordSetupTokens: {
+      where: { consumedAt: null, expiresAt: { gt: now } },
+      select: { id: true },
+      take: 1,
+    },
+  };
+}
+
+export async function listAdminUsers(filters?: {
+  q?: string;
+  role?: RollUserRole;
+  status?: AdminUserStatusFilter;
+}): Promise<AdminUserSummary[]> {
+  const now = new Date();
+  const query = filters?.q?.trim();
   const rows = (await prisma.rollUser.findMany({
-    where: {
-      ...(filters?.role ? { role: filters.role } : {}),
-      ...(filters?.status ? { status: filters.status } : {}),
-      ...searchWhere,
-    },
-    include: {
-      identities: {
-        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
-      },
-      recruiterBindings: {
-        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
-        take: 1,
-      },
-      replyAuthorityGrants: {
-        where: { revokedAt: null },
-        select: {
-          id: true,
-          tenantIds: true,
-          scopes: true,
-          note: true,
-          revokedAt: true,
-          createdAt: true,
-        },
-      },
-      authSessions: {
-        where: { revokedAt: null, expiresAt: { gt: now } },
-        select: {
-          id: true,
-          clientType: true,
-          clientId: true,
-          deviceName: true,
-          lastUsedAt: true,
-          expiresAt: true,
-          createdAt: true,
-        },
-      },
-      companionWorkspaces: {
-        where: { revokedAt: null },
-        select: {
-          id: true,
-          workspaceId: true,
-          deviceName: true,
-          platform: true,
-          status: true,
-          enrolledAt: true,
-          lastSyncedAt: true,
-        },
-      },
-      passwordSetupTokens: {
-        where: { consumedAt: null, expiresAt: { gt: now } },
-        select: { id: true },
-        take: 1,
-      },
-    },
-    orderBy: [{ createdAt: "desc" }],
-    take: 250,
+    where: buildAdminUserWhere(filters),
+    include: buildAdminUserInclude(now),
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 500,
   })) as AdminUserQueryRow[];
 
   const summaries = rows.map((row) => toAdminUserSummary(row));
@@ -211,6 +246,49 @@ export async function listAdminUsers(filters?: {
       .toLowerCase()
       .includes(lowered),
   );
+}
+
+export async function listAdminUsersPage(input: {
+  q?: string;
+  role?: RollUserRole;
+  status?: AdminUserStatusFilter;
+  page: number;
+  pageSize: number;
+}): Promise<AdminUsersPageResult> {
+  const now = new Date();
+  const where = buildAdminUserWhere(input);
+
+  const [filteredTotal, totalUsers, activeUsers, pendingSetupUsers, activeAdmins] =
+    await Promise.all([
+      prisma.rollUser.count({ where }),
+      prisma.rollUser.count(),
+      prisma.rollUser.count({ where: { status: "active" } }),
+      prisma.rollUser.count({ where: { status: "active", passwordHash: null } }),
+      prisma.rollUser.count({ where: { role: "admin", status: "active" } }),
+    ]);
+
+  const pagination = buildPaginationMeta(filteredTotal, input.page, input.pageSize);
+  const rows =
+    filteredTotal === 0
+      ? []
+      : ((await prisma.rollUser.findMany({
+          where,
+          include: buildAdminUserInclude(now),
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          skip: (pagination.page - 1) * pagination.pageSize,
+          take: pagination.pageSize,
+        })) as AdminUserQueryRow[]);
+
+  return {
+    users: rows.map((row) => toAdminUserSummary(row)),
+    pagination,
+    summary: {
+      totalUsers,
+      activeUsers,
+      pendingSetupUsers,
+      activeAdmins,
+    },
+  };
 }
 
 export async function getAdminUserDetail(userId: string): Promise<AdminUserDetail> {

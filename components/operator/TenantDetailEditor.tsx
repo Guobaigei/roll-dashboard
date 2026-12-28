@@ -25,6 +25,7 @@ import type {
   ConsoleBrandSyncResponse,
   ConsoleTenantDetailResponse,
 } from "@/lib/console/tenant-types";
+import { formatBrandSyncIssue } from "@/lib/format/console-labels";
 import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
 import type { RecruiterBinding, Tenant, TenantPatchInput } from "@/lib/reply-authority/types";
@@ -459,13 +460,22 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
 
       if (!response.ok) {
         setError(await readApiError(response));
-        setSyncingBrand(false);
         return;
       }
 
       const body = (await response.json()) as ConsoleBrandSyncResponse;
-      const nextForm = tenantToForm(body.tenant);
       const result = body.run.tenantResult;
+      const issue = formatBrandSyncIssue(result);
+      if (issue) {
+        if (result.status === "skipped") {
+          consoleToast.warning("已跳过品牌数据同步", { description: issue });
+        } else {
+          setError(`品牌数据同步失败（${issue}）`);
+        }
+        return;
+      }
+
+      const nextForm = tenantToForm(body.tenant);
       setData(body);
       setForm(nextForm);
       const nextJsonText = formToJsonText(nextForm);
@@ -477,9 +487,9 @@ export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
           result.positions ?? 0
         }`,
       });
-      setSyncingBrand(false);
     } catch {
       setError("品牌数据同步失败，请稍后重试");
+    } finally {
       setSyncingBrand(false);
     }
   }

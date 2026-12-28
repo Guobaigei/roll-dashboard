@@ -15,6 +15,7 @@ import {
 } from "../lib/console/theme.ts";
 import { parseClientDeviceLabel } from "../lib/format/client-device.ts";
 import {
+  formatBrandSyncIssue,
   formatRoleBadge,
   formatRoleLabel,
   formatScopeLabel,
@@ -58,6 +59,21 @@ test("console labels format roles, tenant statuses, and scopes into clear Chines
   assert.equal(formatScopeLabel("tenant-config:write"), "修改租户配置");
   assert.equal(formatScopeLabel("reply-policy:read"), "读取回复策略");
   assert.equal(formatScopeLabel("unknown:scope"), "unknown:scope");
+});
+
+test("brand sync reports the tenant outcome and keeps Duliday errors visible", () => {
+  const errorMessage = "Duliday job list page 1 failed (HTTP 200, code 30007): 帐号异常";
+  assert.equal(
+    formatBrandSyncIssue({ status: "failed", errorMessage, error: "legacy" }),
+    errorMessage,
+  );
+  assert.equal(formatBrandSyncIssue({ status: "failed", error: "legacy" }), "legacy");
+  assert.equal(
+    formatBrandSyncIssue({ status: "skipped", reason: "sync_disabled" }),
+    "sync_disabled",
+  );
+  assert.equal(formatBrandSyncIssue({ status: "failed" }), "未返回具体原因");
+  assert.equal(formatBrandSyncIssue({ status: "success" }), null);
 });
 
 test("resolveDefaultWorkspace routes admin without tenants to admin users and tracks onboarding tokens per user", () => {
