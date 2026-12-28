@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  AlertTriangle,
   ArrowLeft,
   ChevronDown,
   Loader2,
@@ -18,19 +17,18 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 
+import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
+import { ConsoleAlert } from "@/components/console/ui/ConsoleFeedback";
+import { ConsoleSwitch } from "@/components/console/ui/ConsoleFormControls";
+import { ConsoleSelect } from "@/components/console/ui/ConsoleSelect";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/console/ui/ConsoleTabs";
+import { consoleToast } from "@/components/console/ui/ConsoleToast";
 import { RequestOverlay } from "@/components/ui/RequestOverlay";
-import { StatusToast } from "@/components/ui/StatusToast";
+import { consoleTenantApiUrl } from "@/lib/console/tenant-links";
+import type { ConsoleTenantReplyPolicyResponse } from "@/lib/console/tenant-types";
 import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
-import type { TokenSource } from "@/lib/operator/access-types";
-import { tenantApiUrl } from "@/lib/operator/tenant-links";
-import type { JsonObject, ReplyPolicyResponse, Tenant } from "@/lib/reply-authority/types";
-
-type ReplyPolicyEditorResponse = ReplyPolicyResponse & {
-  tenant: Tenant;
-  tokenSource: TokenSource;
-  canWrite: boolean;
-};
+import type { JsonObject, Tenant } from "@/lib/reply-authority/types";
 
 type JsonPathSegment = string | number;
 type JsonPath = readonly JsonPathSegment[];
@@ -48,7 +46,7 @@ type HardConstraintRule = {
 };
 
 const DEFAULT_SAVE_REASON = "操作台策略配置更新";
-const fetchReplyPolicyOnce = createJsonLoader<ReplyPolicyEditorResponse>("策略配置请求失败");
+const fetchReplyPolicyOnce = createJsonLoader<ConsoleTenantReplyPolicyResponse>("策略配置请求失败");
 let nextPolicyRowKey = 0;
 
 const POLICY_TABS = [
@@ -381,15 +379,9 @@ function toggleStage(openStageIds: Set<StageId>, stageId: StageId) {
   return next;
 }
 
-export function TenantReplyPolicyEditor({
-  tenantId,
-  tokenId,
-}: {
-  tenantId: string;
-  tokenId: string;
-}) {
-  const policyUrl = tenantApiUrl(tenantId, tokenId, "reply-policy");
-  const [data, setData] = useState<ReplyPolicyEditorResponse | null>(null);
+export function TenantReplyPolicyEditor({ tenantId }: { tenantId: string }) {
+  const policyUrl = consoleTenantApiUrl(tenantId, "reply-policy");
+  const [data, setData] = useState<ConsoleTenantReplyPolicyResponse | null>(null);
   const [draftPolicy, setDraftPolicy] = useState<JsonObject | null>(null);
   const [activeTab, setActiveTab] = useState<PolicyTabId>("persona");
   const [openStageIds, setOpenStageIds] = useState<Set<StageId>>(() => new Set([STAGE_DEFS[0].id]));
@@ -397,7 +389,6 @@ export function TenantReplyPolicyEditor({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
   const draftPatch = useMemo(() => {
     if (!data || !draftPolicy) {
@@ -445,20 +436,6 @@ export function TenantReplyPolicyEditor({
   }, [policyUrl]);
 
   useEffect(() => {
-    if (!notice) {
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      setNotice(null);
-    }, 2600);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [notice]);
-
-  useEffect(() => {
     if (!draftPolicy) {
       return;
     }
@@ -499,7 +476,6 @@ export function TenantReplyPolicyEditor({
     }
 
     setError(null);
-    setNotice(null);
     setSaving(true);
 
     try {
@@ -519,11 +495,11 @@ export function TenantReplyPolicyEditor({
         return;
       }
 
-      const body = (await response.json()) as ReplyPolicyEditorResponse;
+      const body = (await response.json()) as ConsoleTenantReplyPolicyResponse;
       setData(body);
       setDraftPolicy(cloneJsonObject(body.policy));
       setSelectedVoiceId(getDefaultVoiceId(body.policy));
-      setNotice("策略配置已保存");
+      consoleToast.success("策略配置已保存");
       setSaving(false);
     } catch {
       setError("策略配置保存失败，请稍后重试");
@@ -545,14 +521,11 @@ export function TenantReplyPolicyEditor({
   if (error && !data) {
     return (
       <section className="operator-shell">
-        <Link className="operator-back-link" href="/operator">
+        <Link className="operator-back-link" href="/console/tenants">
           <ArrowLeft size={15} />
           返回租户列表
         </Link>
-        <div className="operator-alert operator-alert-error">
-          <AlertTriangle size={18} />
-          <span>{error}</span>
-        </div>
+        <ConsoleAlert tone="error">{error}</ConsoleAlert>
       </section>
     );
   }
@@ -566,9 +539,8 @@ export function TenantReplyPolicyEditor({
   return (
     <section aria-busy={saving} aria-labelledby="reply-policy-title" className="operator-shell">
       <RequestOverlay active={saving} label="正在保存策略" />
-      <StatusToast active={Boolean(notice)} message={notice ?? ""} />
 
-      <Link className="operator-back-link" href="/operator">
+      <Link className="operator-back-link" href="/console/tenants">
         <ArrowLeft size={15} />
         返回租户列表
       </Link>
@@ -582,11 +554,6 @@ export function TenantReplyPolicyEditor({
             <span className="operator-inline-divider">/</span>
             {data.tenant.tenantId}
           </p>
-          <p>
-            授权来源 {data.tokenSource.label || "未命名客户端令牌"}
-            <span className="operator-inline-divider">/</span>
-            fp:{data.tokenSource.fingerprint}
-          </p>
         </div>
         <div
           className={
@@ -598,18 +565,12 @@ export function TenantReplyPolicyEditor({
         </div>
       </div>
 
-      {error ? (
-        <div className="operator-alert operator-alert-error">
-          <AlertTriangle size={16} />
-          <span>{error}</span>
-        </div>
-      ) : null}
+      {error ? <ConsoleAlert tone="error">{error}</ConsoleAlert> : null}
 
       {!data.canWrite ? (
-        <div className="operator-alert">
-          <AlertTriangle size={16} />
-          <span>当前客户端令牌缺少 reply-policy:write 权限，策略仅可查看。</span>
-        </div>
+        <ConsoleAlert tone="warning">
+          当前账号缺少 <code>reply-policy:write</code> 权限，策略仅可查看。
+        </ConsoleAlert>
       ) : null}
 
       <div className="operator-save-bar">
@@ -619,15 +580,10 @@ export function TenantReplyPolicyEditor({
         </div>
         <div className="operator-save-actions">
           <span className={draftStatusClass}>{draftStatusText}</span>
-          <button
-            className="auth-submit-btn"
-            disabled={!canSave}
-            onClick={savePolicy}
-            type="button"
-          >
-            {saving ? <Loader2 className="spin" size={18} /> : <Save size={18} />}
+          <ConsoleButton disabled={!canSave} onClick={savePolicy} variant="primary">
+            {saving ? <Loader2 className="spin" size={16} /> : <Save size={16} />}
             保存策略
-          </button>
+          </ConsoleButton>
         </div>
       </div>
 
@@ -639,17 +595,32 @@ export function TenantReplyPolicyEditor({
           </div>
         </div>
 
-        <PolicyTabNav activeTab={activeTab} onSelect={setActiveTab} />
+        <Tabs
+          onValueChange={(nextValue) => {
+            if (nextValue) setActiveTab(nextValue);
+          }}
+          value={activeTab}
+        >
+          <TabsList aria-label="策略配置分组" className="console-tabs-list">
+            {POLICY_TABS.map((tab) => {
+              const Icon = tab.icon;
+              return (
+                <TabsTab className="console-tabs-tab" key={tab.id} value={tab.id}>
+                  <Icon size={16} />
+                  <span>{tab.label}</span>
+                </TabsTab>
+              );
+            })}
+          </TabsList>
 
-        <div className="operator-policy-form-shell">
-          {activeTab === "persona" ? (
+          <TabsPanel className="console-tabs-panel operator-policy-form-shell" value="persona">
             <PersonaPolicySection
               disabled={fieldsDisabled}
               draftPolicy={draftPolicy}
               onChange={updateDraftValue}
             />
-          ) : null}
-          {activeTab === "stages" ? (
+          </TabsPanel>
+          <TabsPanel className="console-tabs-panel operator-policy-form-shell" value="stages">
             <StagePolicySection
               disabled={fieldsDisabled}
               draftPolicy={draftPolicy}
@@ -659,8 +630,8 @@ export function TenantReplyPolicyEditor({
               }
               openStageIds={openStageIds}
             />
-          ) : null}
-          {activeTab === "industry" ? (
+          </TabsPanel>
+          <TabsPanel className="console-tabs-panel operator-policy-form-shell" value="industry">
             <IndustryPolicySection
               disabled={fieldsDisabled}
               draftPolicy={draftPolicy}
@@ -669,55 +640,24 @@ export function TenantReplyPolicyEditor({
               onSelectedVoiceChange={setSelectedVoiceId}
               selectedVoiceId={selectedVoiceId}
             />
-          ) : null}
-          {activeTab === "rules" ? (
+          </TabsPanel>
+          <TabsPanel className="console-tabs-panel operator-policy-form-shell" value="rules">
             <RulesPolicySection
               disabled={fieldsDisabled}
               draftPolicy={draftPolicy}
               onChange={updateDraftValue}
             />
-          ) : null}
-          {activeTab === "guards" ? (
+          </TabsPanel>
+          <TabsPanel className="console-tabs-panel operator-policy-form-shell" value="guards">
             <OutputGuardsPolicySection
               disabled={fieldsDisabled}
               draftPolicy={draftPolicy}
               onChange={updateDraftValue}
             />
-          ) : null}
-        </div>
+          </TabsPanel>
+        </Tabs>
       </article>
     </section>
-  );
-}
-
-function PolicyTabNav({
-  activeTab,
-  onSelect,
-}: {
-  activeTab: PolicyTabId;
-  onSelect: (tab: PolicyTabId) => void;
-}) {
-  return (
-    <div aria-label="策略配置分组" className="operator-policy-tabs" role="tablist">
-      {POLICY_TABS.map((tab) => {
-        const Icon = tab.icon;
-        const active = activeTab === tab.id;
-
-        return (
-          <button
-            aria-selected={active}
-            className={active ? "operator-policy-tab is-active" : "operator-policy-tab"}
-            key={tab.id}
-            onClick={() => onSelect(tab.id)}
-            role="tab"
-            type="button"
-          >
-            <Icon size={17} />
-            <span>{tab.label}</span>
-          </button>
-        );
-      })}
-    </div>
   );
 }
 
@@ -1157,20 +1097,14 @@ function SelectPolicyField({
 
   return (
     <PolicyField label={label}>
-      <select
-        aria-label={label}
-        className="operator-policy-input"
+      <ConsoleSelect
+        ariaLabel={label}
         disabled={disabled}
-        onChange={(event) => onChange(path, event.currentTarget.value)}
+        onValueChange={(nextValue) => onChange(path, nextValue)}
+        options={options}
+        placeholder="未设置"
         value={draftValue}
-      >
-        {draftValue ? null : <option value="">未设置</option>}
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
+      />
     </PolicyField>
   );
 }
@@ -1189,16 +1123,12 @@ function BooleanPolicyField({
 
   return (
     <PolicyField label={label}>
-      <select
-        aria-label={label}
-        className="operator-policy-input"
+      <ConsoleSwitch
+        checked={draftValue}
         disabled={disabled}
-        onChange={(event) => onChange(path, event.currentTarget.value === "true")}
-        value={String(draftValue)}
-      >
-        <option value="true">启用</option>
-        <option value="false">停用</option>
-      </select>
+        label={draftValue ? "启用" : "停用"}
+        onCheckedChange={(checked) => onChange(path, checked)}
+      />
     </PolicyField>
   );
 }
@@ -1387,19 +1317,13 @@ function HardRulesField({ disabled, draftPolicy, onChange }: PolicySectionProps)
                 onChange={(event) => updateRule(index, { id: event.currentTarget.value })}
                 value={rule.id}
               />
-              <select
-                aria-label="规则等级"
-                className="operator-policy-input"
+              <ConsoleSelect
+                ariaLabel="规则等级"
                 disabled={disabled}
-                onChange={(event) => updateRule(index, { severity: event.currentTarget.value })}
+                onValueChange={(nextValue) => updateRule(index, { severity: nextValue })}
+                options={SEVERITY_OPTIONS}
                 value={rule.severity}
-              >
-                {SEVERITY_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+              />
               <button
                 aria-label="删除红线规则"
                 className="operator-icon-btn"

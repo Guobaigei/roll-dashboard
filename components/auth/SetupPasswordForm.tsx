@@ -46,7 +46,7 @@ export function SetupPasswordForm({ token }: { token: string }) {
         return;
       }
 
-      router.replace("/operator");
+      router.replace("/console");
       router.refresh();
     } catch {
       setError("激活请求失败，请稍后重试");

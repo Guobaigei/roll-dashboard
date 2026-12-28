@@ -1,9 +1,14 @@
-import { TenantDetailEditor } from "@/components/operator/TenantDetailEditor";
-import { resolveTenantPage, type TenantPageProps } from "@/lib/operator/tenant-page";
+import { redirect } from "next/navigation";
 
-export default async function TenantDetailPage(props: TenantPageProps) {
-  const { tenantId, tokenId } = await resolveTenantPage(props);
-  return (
-    <TenantDetailEditor key={`${tenantId}:${tokenId}`} tenantId={tenantId} tokenId={tokenId} />
-  );
+import { ReplyAuthorityTenantIdSchema } from "@/lib/auth/reply-authority-exchange";
+import { consoleTenantPageUrl } from "@/lib/console/tenant-links";
+
+export default async function LegacyOperatorTenantDetailPage({
+  params,
+}: {
+  params: Promise<{ tenantId: string }>;
+}) {
+  const { tenantId } = await params;
+  const parsed = ReplyAuthorityTenantIdSchema.safeParse(tenantId);
+  redirect(parsed.success ? consoleTenantPageUrl(parsed.data) : "/console/tenants");
 }

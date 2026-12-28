@@ -1,9 +1,14 @@
-import { TenantReplyPolicyEditor } from "@/components/operator/TenantReplyPolicyEditor";
-import { resolveTenantPage, type TenantPageProps } from "@/lib/operator/tenant-page";
+import { redirect } from "next/navigation";
 
-export default async function TenantReplyPolicyPage(props: TenantPageProps) {
-  const { tenantId, tokenId } = await resolveTenantPage(props, "reply-policy");
-  return (
-    <TenantReplyPolicyEditor key={`${tenantId}:${tokenId}`} tenantId={tenantId} tokenId={tokenId} />
-  );
+import { ReplyAuthorityTenantIdSchema } from "@/lib/auth/reply-authority-exchange";
+import { consoleTenantPageUrl } from "@/lib/console/tenant-links";
+
+export default async function LegacyOperatorTenantReplyPolicyPage({
+  params,
+}: {
+  params: Promise<{ tenantId: string }>;
+}) {
+  const { tenantId } = await params;
+  const parsed = ReplyAuthorityTenantIdSchema.safeParse(tenantId);
+  redirect(parsed.success ? consoleTenantPageUrl(parsed.data, "reply-policy") : "/console/tenants");
 }

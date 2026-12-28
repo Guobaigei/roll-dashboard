@@ -16,29 +16,18 @@ import {
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
+import { ConsoleAlert } from "@/components/console/ui/ConsoleFeedback";
+import { consoleToast } from "@/components/console/ui/ConsoleToast";
 import { RequestOverlay } from "@/components/ui/RequestOverlay";
-import { StatusToast } from "@/components/ui/StatusToast";
+import { consoleTenantApiUrl } from "@/lib/console/tenant-links";
+import type {
+  ConsoleBrandSyncResponse,
+  ConsoleTenantDetailResponse,
+} from "@/lib/console/tenant-types";
 import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
-import type { TokenSource } from "@/lib/operator/access-types";
-import { tenantApiUrl } from "@/lib/operator/tenant-links";
-import type {
-  BrandSyncRunSlice,
-  RecruiterBinding,
-  Tenant,
-  TenantPatchInput,
-} from "@/lib/reply-authority/types";
-
-type TenantDetailResponse = {
-  tenant: Tenant;
-  tokenSource: TokenSource;
-  canWrite: boolean;
-  canSyncBrand: boolean;
-};
-
-type BrandSyncResponse = TenantDetailResponse & {
-  run: BrandSyncRunSlice;
-};
+import type { RecruiterBinding, Tenant, TenantPatchInput } from "@/lib/reply-authority/types";
 
 type EditableText = {
   id: string;
@@ -299,11 +288,11 @@ function jsonTextToForm(value: string): JsonParseResult {
   }
 }
 
-const fetchTenantDetailOnce = createJsonLoader<TenantDetailResponse>("租户详情请求失败");
+const fetchTenantDetailOnce = createJsonLoader<ConsoleTenantDetailResponse>("租户详情请求失败");
 
-export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; tokenId: string }) {
-  const detailUrl = tenantApiUrl(tenantId, tokenId);
-  const [data, setData] = useState<TenantDetailResponse | null>(null);
+export function TenantDetailEditor({ tenantId }: { tenantId: string }) {
+  const detailUrl = consoleTenantApiUrl(tenantId);
+  const [data, setData] = useState<ConsoleTenantDetailResponse | null>(null);
   const [form, setForm] = useState<TenantForm | null>(null);
   const [jsonText, setJsonText] = useState("");
   const [jsonError, setJsonError] = useState<string | null>(null);
@@ -313,7 +302,6 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
   const [saving, setSaving] = useState(false);
   const [syncingBrand, setSyncingBrand] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
   const currentFormJsonText = form ? formToJsonText(form) : "";
   const hasUnsavedChanges = Boolean(jsonError) || currentFormJsonText !== lastSavedJsonText;
@@ -348,20 +336,6 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
       cancelled = true;
     };
   }, [detailUrl]);
-
-  useEffect(() => {
-    if (!notice) {
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      setNotice(null);
-    }, 2600);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [notice]);
 
   function applyForm(nextForm: TenantForm) {
     setForm(nextForm);
@@ -439,7 +413,6 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
     }
 
     setError(null);
-    setNotice(null);
     setSaving(true);
 
     try {
@@ -455,7 +428,7 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
         return;
       }
 
-      const body = (await response.json()) as TenantDetailResponse;
+      const body = (await response.json()) as ConsoleTenantDetailResponse;
       const nextForm = tenantToForm(body.tenant);
       setData(body);
       setForm(nextForm);
@@ -463,7 +436,7 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
       setJsonText(nextJsonText);
       setLastSavedJsonText(nextJsonText);
       setJsonError(null);
-      setNotice("租户配置已保存");
+      consoleToast.success("租户配置已保存");
       setSaving(false);
     } catch {
       setError("租户配置保存失败，请稍后重试");
@@ -477,11 +450,10 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
     }
 
     setError(null);
-    setNotice(null);
     setSyncingBrand(true);
 
     try {
-      const response = await fetch(tenantApiUrl(tenantId, tokenId, "brand-sync"), {
+      const response = await fetch(consoleTenantApiUrl(tenantId, "brand-sync"), {
         method: "POST",
       });
 
@@ -491,7 +463,7 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
         return;
       }
 
-      const body = (await response.json()) as BrandSyncResponse;
+      const body = (await response.json()) as ConsoleBrandSyncResponse;
       const nextForm = tenantToForm(body.tenant);
       const result = body.run.tenantResult;
       setData(body);
@@ -500,11 +472,11 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
       setJsonText(nextJsonText);
       setLastSavedJsonText(nextJsonText);
       setJsonError(null);
-      setNotice(
-        `品牌/门店数据已同步：品牌 ${result.brands ?? 0}，门店 ${result.stores ?? 0}，职位 ${
+      consoleToast.success("品牌/门店数据已同步", {
+        description: `品牌 ${result.brands ?? 0}，门店 ${result.stores ?? 0}，职位 ${
           result.positions ?? 0
         }`,
-      );
+      });
       setSyncingBrand(false);
     } catch {
       setError("品牌数据同步失败，请稍后重试");
@@ -526,14 +498,11 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
   if (error && !data) {
     return (
       <section className="operator-shell">
-        <Link className="operator-back-link" href="/operator">
+        <Link className="operator-back-link" href="/console/tenants">
           <ArrowLeft size={15} />
           返回租户列表
         </Link>
-        <div className="operator-alert operator-alert-error">
-          <AlertTriangle size={18} />
-          <span>{error}</span>
-        </div>
+        <ConsoleAlert tone="error">{error}</ConsoleAlert>
       </section>
     );
   }
@@ -542,7 +511,7 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
     return null;
   }
 
-  const { tenant, tokenSource, canWrite, canSyncBrand } = data;
+  const { tenant, canWrite, canSyncBrand } = data;
 
   return (
     <section
@@ -554,8 +523,7 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
         active={saving || syncingBrand}
         label={saving ? "正在保存租户配置" : "正在同步数据"}
       />
-      <StatusToast active={Boolean(notice)} message={notice ?? ""} />
-      <Link className="operator-back-link" href="/operator">
+      <Link className="operator-back-link" href="/console/tenants">
         <ArrowLeft size={15} />
         返回租户列表
       </Link>
@@ -565,11 +533,6 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
           <p className="eyebrow">TENANT_CONFIG</p>
           <h1 id="tenant-detail-title">{tenant.displayName || tenant.tenantId || tenantId}</h1>
           <p>{tenant.tenantId}</p>
-          <p>
-            授权来源 {tokenSource.label || "未命名客户端令牌"}
-            <span className="operator-inline-divider">/</span>
-            fp:{tokenSource.fingerprint}
-          </p>
         </div>
         <div
           className={canWrite ? "operator-access-card writable" : "operator-access-card readonly"}
@@ -580,25 +543,18 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
       </div>
 
       {!canWrite ? (
-        <div className="operator-alert">
-          <AlertTriangle size={16} />
-          <span>当前客户端令牌缺少 tenant-config:write 权限，配置仅可查看。</span>
-        </div>
+        <ConsoleAlert tone="warning">
+          当前账号缺少 <code>tenant-config:write</code> 权限，配置仅可查看。
+        </ConsoleAlert>
       ) : null}
-      {error ? (
-        <div className="operator-alert operator-alert-error">
-          <AlertTriangle size={16} />
-          <span>{error}</span>
-        </div>
-      ) : null}
+      {error ? <ConsoleAlert tone="error">{error}</ConsoleAlert> : null}
       <div className="operator-save-bar">
         <div className="operator-save-meta">
           <span>配置版本</span>
           <code>{form.baseManifestRevision || "UNAVAILABLE"}</code>
         </div>
         <div className="operator-save-actions">
-          <button
-            className="operator-secondary-btn operator-sync-btn"
+          <ConsoleButton
             disabled={!canSyncBrand || saving || syncingBrand || hasUnsavedChanges}
             onClick={syncBrandConfig}
             title={
@@ -606,22 +562,21 @@ export function TenantDetailEditor({ tenantId, tokenId }: { tenantId: string; to
                 ? "请先保存配置后再同步数据"
                 : canSyncBrand
                   ? "同步数据"
-                  : "当前客户端令牌缺少 brand-sync:write 权限"
+                  : "当前账号缺少 brand-sync:write 权限"
             }
-            type="button"
+            variant="secondary"
           >
-            {syncingBrand ? <Loader2 className="spin" size={18} /> : <RefreshCw size={18} />}
+            {syncingBrand ? <Loader2 className="spin" size={16} /> : <RefreshCw size={16} />}
             同步数据
-          </button>
-          <button
-            className="auth-submit-btn"
+          </ConsoleButton>
+          <ConsoleButton
             disabled={!canWrite || saving || syncingBrand || Boolean(jsonError)}
             onClick={saveTenant}
-            type="button"
+            variant="primary"
           >
-            {saving ? <Loader2 className="spin" size={18} /> : <Save size={18} />}
+            {saving ? <Loader2 className="spin" size={16} /> : <Save size={16} />}
             保存配置
-          </button>
+          </ConsoleButton>
         </div>
       </div>
 

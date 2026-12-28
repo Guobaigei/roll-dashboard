@@ -10,7 +10,7 @@ import { readApiError } from "@/lib/http/read-api-error";
 
 export function RegisterForm({
   initialInvite = "",
-  returnTo = "/operator",
+  returnTo = "/console",
 }: {
   initialInvite?: string;
   returnTo?: string;
@@ -64,7 +64,7 @@ export function RegisterForm({
   }
 
   const loginHref =
-    returnTo && returnTo !== "/operator" ? `/login?next=${encodeURIComponent(returnTo)}` : "/login";
+    returnTo && returnTo !== "/console" ? `/login?next=${encodeURIComponent(returnTo)}` : "/login";
 
   return (
     <>
