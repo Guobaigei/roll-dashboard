@@ -931,6 +931,10 @@
   outline: none;
 }
 
+.console-tabs-panel[data-ending-style] {
+  display: none;
+}
+
 /* ---------- Dialog & AlertDialog ---------- */
 
 .console-overlay-backdrop {
@@ -1040,14 +1044,14 @@
   outline: none;
 }
 
+.console-drawer-content[data-size="sm"] {
+  width: min(460px, 92vw);
+}
+
 .console-drawer-content[data-side="left"] {
   width: min(296px, 86vw);
   border-left: 0;
   border-right: 1px solid var(--console-border-strong);
-}
-
-.console-drawer-content[data-size="sm"] {
-  width: min(460px, 92vw);
 }
 
 .console-drawer-header {

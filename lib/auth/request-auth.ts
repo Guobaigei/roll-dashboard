@@ -2,9 +2,10 @@ import "server-only";
 
 import type { NextRequest } from "next/server";
 
-import { extractBearerToken, requireBearerUser, requireCurrentUser } from "@/lib/auth/current-user";
+import { extractBearerToken, requireBearerUser } from "@/lib/auth/current-user";
 import { getAuthIssuer } from "@/lib/auth/jwt";
 import { getSessionFromCookies } from "@/lib/auth/session";
+import { findRollUserById } from "@/lib/db/roll-users";
 import type { RollUserAccount } from "@/lib/db/types";
 import { AppError, ForbiddenError, UnauthorizedError } from "@/lib/http/errors";
 
@@ -65,7 +66,10 @@ export async function authenticateRequest(
   if (!session) {
     throw new UnauthorizedError();
   }
-  const user = await requireCurrentUser();
+  const user = await findRollUserById(session.userId);
+  if (!user || user.status !== "active") {
+    throw new UnauthorizedError();
+  }
   return { user, sessionId: session.sessionId, authMethod: "cookie" };
 }
 

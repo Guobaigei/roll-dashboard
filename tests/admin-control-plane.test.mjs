@@ -28,10 +28,13 @@ function createFixtureStore() {
         identities: [
           {
             id: randomUUID(),
+            userId: adminA,
             type: "phone",
             identifier: "+8618500000001",
             isPrimary: true,
             verifiedAt: null,
+            createdAt: new Date("2026-12-20T00:00:00.000Z"),
+            updatedAt: new Date("2026-12-20T00:00:00.000Z"),
           },
         ],
         recruiterBindings: [],
@@ -130,11 +133,68 @@ function createFixtureStore() {
     },
   ];
 
-  const grants = [{ tenantIds: ["tenant-b", "tenant-a"] }, { tenantIds: ["tenant-a", "tenant-c"] }];
+  const grants = [
+    {
+      id: randomUUID(),
+      userId: memberId,
+      tenantIds: ["tenant-b", "tenant-a"],
+      scopes: ["tenant-config:read"],
+      note: "oldest-active",
+      revokedAt: null,
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+    },
+    {
+      id: randomUUID(),
+      userId: adminA,
+      tenantIds: ["tenant-a", "tenant-c"],
+      scopes: ["tenant-config:read"],
+      note: "admin-a",
+      revokedAt: null,
+      createdAt: new Date("2026-01-02T00:00:00.000Z"),
+      updatedAt: new Date("2026-01-02T00:00:00.000Z"),
+    },
+  ];
+
+  let adminLockQueue = Promise.resolve();
 
   const tx = {
+    $queryRaw: async () => {
+      // Simulate PostgreSQL SELECT ... FOR UPDATE row-lock serialization across concurrent txns.
+      const wait = adminLockQueue;
+      let release;
+      adminLockQueue = new Promise((resolve) => {
+        release = resolve;
+      });
+      await wait;
+      const rows = [...users.values()]
+        .filter((user) => user.role === "admin" && user.status === "active")
+        .sort((left, right) => left.id.localeCompare(right.id))
+        .map((user) => ({ id: user.id }));
+      tx._releaseAdminLock = release;
+      return rows;
+    },
     rollUser: {
-      findUnique: async ({ where }) => users.get(where.id) ?? null,
+      findUnique: async ({ where, include }) => {
+        const user = users.get(where.id);
+        if (!user) return null;
+        if (!include) return user;
+        let userGrants = grants
+          .filter((grant) => grant.userId === user.id)
+          .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
+        if (include.replyAuthorityGrants?.take) {
+          userGrants = userGrants.slice(0, include.replyAuthorityGrants.take);
+        }
+        return {
+          ...user,
+          replyAuthorityGrants: userGrants,
+        };
+      },
+      findUniqueOrThrow: async ({ where }) => {
+        const user = users.get(where.id);
+        if (!user) throw new Error("not found");
+        return user;
+      },
       count: async ({ where }) =>
         [...users.values()].filter(
           (user) =>
@@ -160,10 +220,16 @@ function createFixtureStore() {
       },
     },
     passwordSetupToken: {
+      findUnique: async ({ where }) =>
+        setupTokens.find((token) => token.tokenHash === where.tokenHash) ?? null,
       updateMany: async ({ where, data }) => {
         let count = 0;
         for (const token of setupTokens) {
-          if (token.userId === where.userId && token.consumedAt === null) {
+          if (
+            (!where.id || token.id === where.id) &&
+            (!where.userId || token.userId === where.userId) &&
+            token.consumedAt === null
+          ) {
             token.consumedAt = data.consumedAt;
             count += 1;
           }
@@ -177,7 +243,14 @@ function createFixtureStore() {
       },
     },
     userReplyAuthorityGrant: {
-      findMany: async () => grants,
+      findMany: async (args) => {
+        const where = args?.where;
+        return grants.filter(
+          (grant) =>
+            (!where?.userId || grant.userId === where.userId) &&
+            (where?.revokedAt === null ? grant.revokedAt === null : true),
+        );
+      },
     },
   };
 
@@ -185,9 +258,30 @@ function createFixtureStore() {
     users,
     sessions,
     setupTokens,
+    grants,
     prisma: {
       ...tx,
-      $transaction: async (fn) => fn(tx),
+      $transaction: async (fn) => {
+        const localTx = { ...tx, _releaseAdminLock: null };
+        localTx.$queryRaw = async () => {
+          const wait = adminLockQueue;
+          let release;
+          adminLockQueue = new Promise((resolve) => {
+            release = resolve;
+          });
+          await wait;
+          localTx._releaseAdminLock = release;
+          return [...users.values()]
+            .filter((user) => user.role === "admin" && user.status === "active")
+            .sort((left, right) => left.id.localeCompare(right.id))
+            .map((user) => ({ id: user.id }));
+        };
+        try {
+          return await fn(localTx);
+        } finally {
+          localTx._releaseAdminLock?.();
+        }
+      },
     },
   };
 }
@@ -196,6 +290,7 @@ const store = createFixtureStore();
 globalThis.prisma = store.prisma;
 
 const adminUsers = await import("@/lib/db/admin-users");
+const rollUsers = await import("@/lib/db/roll-users");
 const tenantCatalog = await import("@/lib/console/tenant-catalog");
 
 test("prevents admin self-demotion/self-disable and preserves at least one active admin", async () => {
@@ -285,6 +380,82 @@ test("issues one-time password setup link, invalidates prior tokens, stores hash
     targetUserId: adminA,
   });
   assert.equal(resetLink.purpose, "admin_reset");
+
+  // Consuming an admin_reset link must revoke all prior active sessions for that user.
+  const resetToken = new URL(resetLink.setupUrl).searchParams.get("token");
+  assert.ok(resetToken);
+  assert.equal(
+    store.sessions.filter((session) => session.userId === adminA && session.revokedAt === null)
+      .length,
+    1,
+  );
+  await rollUsers.consumePasswordSetupToken({
+    rawToken: resetToken,
+    passwordHash: "reset-new-hash",
+  });
+  assert.equal(
+    store.sessions.filter((session) => session.userId === adminA && session.revokedAt === null)
+      .length,
+    0,
+  );
+});
+
+test("getAdminUserDetail computes effectiveGrant from all active grants even with >50 revoked grants", async () => {
+  const baseLength = store.grants.length;
+  try {
+    for (let i = 0; i < 55; i += 1) {
+      store.grants.push({
+        id: randomUUID(),
+        userId: memberId,
+        tenantIds: [`revoked-tenant-${i}`],
+        scopes: ["tenant-config:read"],
+        note: "revoked",
+        revokedAt: new Date("2026-06-01T00:00:00.000Z"),
+        createdAt: new Date(Date.UTC(2026, 5, 1, 0, i)),
+        updatedAt: new Date("2026-06-01T00:00:00.000Z"),
+      });
+    }
+
+    const detail = await adminUsers.getAdminUserDetail(memberId);
+    assert.equal(detail.grants.length, 50);
+    assert.equal(detail.user.activeGrantCount, 1);
+    assert.deepEqual(detail.effectiveGrant.tenantIds, ["tenant-a", "tenant-b"]);
+  } finally {
+    store.grants.splice(baseLength);
+  }
+});
+
+test("serializes concurrent mutual admin disables via row lock so at least one active admin remains", async () => {
+  // Restore Admin B to admin so both Admin A and Admin B are active admins.
+  await adminUsers.updateAdminUser({
+    actorUserId: adminA,
+    targetUserId: adminB,
+    role: "admin",
+  });
+
+  const results = await Promise.allSettled([
+    adminUsers.updateAdminUser({
+      actorUserId: adminA,
+      targetUserId: adminB,
+      status: "disabled",
+    }),
+    adminUsers.updateAdminUser({
+      actorUserId: adminB,
+      targetUserId: adminA,
+      status: "disabled",
+    }),
+  ]);
+
+  const fulfilled = results.filter((item) => item.status === "fulfilled");
+  const rejected = results.filter((item) => item.status === "rejected");
+  assert.equal(fulfilled.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.equal(rejected[0].reason.code, "LAST_ADMIN_REQUIRED");
+
+  const activeAdmins = [...store.users.values()].filter(
+    (user) => user.role === "admin" && user.status === "active",
+  );
+  assert.equal(activeAdmins.length, 1);
 });
 
 test("loads tenant catalog from reply-authority when configured and falls back cleanly otherwise", async (t) => {

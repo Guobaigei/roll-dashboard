@@ -15,7 +15,7 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
@@ -41,7 +41,11 @@ import type {
   AdminUserSummary,
 } from "@/lib/console/admin-types";
 import { formatDateTime } from "@/lib/format/date-time";
+import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
+
+const fetchAdminUsersOnce = createJsonLoader<{ users: AdminUserSummary[] }>("加载用户列表失败");
+const fetchAdminUserDetailOnce = createJsonLoader<AdminUserDetail>("读取用户详情失败");
 
 const ROLE_FILTER_OPTIONS = [
   { value: "all", label: "全部角色" },
@@ -71,6 +75,14 @@ function roleBadge(role: RollUserRole): { label: string; tone: ConsoleTone } {
   if (role === "admin") return { label: "管理员", tone: "accent" };
   if (role === "operator") return { label: "运营", tone: "info" };
   return { label: "成员", tone: "neutral" };
+}
+
+function deviceStatusBadge(status: string): { label: string; tone: ConsoleTone } {
+  if (status === "paired") return { label: "已配对", tone: "success" };
+  if (status === "pending") return { label: "待兑换", tone: "warning" };
+  if (status === "revoked") return { label: "已解除", tone: "danger" };
+  if (status === "expired") return { label: "已过期", tone: "neutral" };
+  return { label: status, tone: "neutral" };
 }
 
 function userPrimaryContact(user: AdminUserSummary) {
@@ -103,23 +115,34 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
   const [setupResult, setSetupResult] = useState<AdminPasswordSetupLinkResult | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
+  const mountedRef = useRef(true);
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadUsers = useCallback(async (isRefresh = false) => {
+    const seq = ++reqSeqRef.current;
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
 
     try {
-      const response = await fetch("/api/admin/users", { cache: "no-store" });
-      if (!response.ok) {
-        throw new Error(await readApiError(response));
-      }
-      const body = (await response.json()) as { users: AdminUserSummary[] };
+      const body = await fetchAdminUsersOnce("/api/admin/users");
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setUsers(body.users);
     } catch (loadError) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setError(loadError instanceof Error ? loadError.message : "加载用户列表失败");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -139,13 +162,7 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
     setDetailLoading(true);
     setDetailError(null);
 
-    fetch(`/api/admin/users/${encodeURIComponent(detailUserId)}`, { cache: "no-store" })
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error(await readApiError(response));
-        }
-        return (await response.json()) as AdminUserDetail;
-      })
+    fetchAdminUserDetailOnce(`/api/admin/users/${encodeURIComponent(detailUserId)}`)
       .then((body) => {
         if (!cancelled) setDetail(body);
       })
@@ -608,25 +625,26 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
                 <p style={{ margin: 0, fontSize: 13, color: "var(--fg-muted)" }}>暂无绑定设备</p>
               ) : (
                 <div className="console-form-stack" style={{ gap: 8 }}>
-                  {detail.devices.map((device) => (
-                    <div
-                      key={device.id}
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        fontSize: 12,
-                      }}
-                    >
-                      <span>
-                        <strong>{device.deviceName || device.workspaceId.slice(0, 8)}</strong>{" "}
-                        <span style={{ color: "var(--fg-muted)" }}>{device.platform ?? ""}</span>
-                      </span>
-                      <ConsoleBadge tone={device.status === "enrolled" ? "success" : "neutral"}>
-                        {device.status}
-                      </ConsoleBadge>
-                    </div>
-                  ))}
+                  {detail.devices.map((device) => {
+                    const badge = deviceStatusBadge(device.status);
+                    return (
+                      <div
+                        key={device.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          fontSize: 12,
+                        }}
+                      >
+                        <span>
+                          <strong>{device.deviceName || device.workspaceId.slice(0, 8)}</strong>{" "}
+                          <span style={{ color: "var(--fg-muted)" }}>{device.platform ?? ""}</span>
+                        </span>
+                        <ConsoleBadge tone={badge.tone}>{badge.label}</ConsoleBadge>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -639,6 +657,7 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
         description={
           editTarget ? `${editTarget.displayName} (${userPrimaryContact(editTarget)})` : undefined
         }
+        dismissible={!editSaving}
         footer={
           <>
             <ConsoleButton

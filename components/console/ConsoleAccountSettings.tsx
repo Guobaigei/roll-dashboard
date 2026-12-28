@@ -14,7 +14,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
@@ -35,7 +35,13 @@ import { consoleToast } from "@/components/console/ui/ConsoleToast";
 import type { ActiveAuthSessionItem } from "@/lib/db/auth-sessions";
 import type { SafeOperatorUser } from "@/lib/db/operator-users";
 import { formatDateTime } from "@/lib/format/date-time";
+import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
+
+const fetchAccountOnce = createJsonLoader<{ user: SafeOperatorUser }>("读取账号信息失败");
+const fetchSessionsOnce = createJsonLoader<{ sessions: ActiveAuthSessionItem[] }>(
+  "读取登录会话失败",
+);
 
 type AccountTabId = "profile" | "password" | "sessions";
 
@@ -84,40 +90,53 @@ export function ConsoleAccountSettings() {
   const [revokeOthersOpen, setRevokeOthersOpen] = useState(false);
   const [revoking, setRevoking] = useState(false);
 
+  const mountedRef = useRef(true);
+  const sessionsReqSeq = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadAccount = useCallback(async () => {
     setProfileLoading(true);
     setProfileError(null);
     try {
-      const response = await fetch("/api/console/account", { cache: "no-store" });
-      if (!response.ok) throw new Error(await readApiError(response));
-      const body = (await response.json()) as { user: SafeOperatorUser };
+      const body = await fetchAccountOnce("/api/console/account");
+      if (!mountedRef.current) return;
       setUser(body.user);
       setDisplayName(body.user.displayName);
       setPhone(body.user.phone ?? "");
       setEmail(body.user.email ?? "");
       setBossUsername(body.user.bossUsername ?? "");
     } catch (loadError) {
+      if (!mountedRef.current) return;
       setProfileError(loadError instanceof Error ? loadError.message : "读取账号信息失败");
     } finally {
-      setProfileLoading(false);
+      if (mountedRef.current) setProfileLoading(false);
     }
   }, []);
 
   const loadSessions = useCallback(async (isRefresh = false) => {
+    const seq = ++sessionsReqSeq.current;
     if (isRefresh) setSessionsRefreshing(true);
     else setSessionsLoading(true);
     setSessionsError(null);
 
     try {
-      const response = await fetch("/api/console/sessions", { cache: "no-store" });
-      if (!response.ok) throw new Error(await readApiError(response));
-      const body = (await response.json()) as { sessions: ActiveAuthSessionItem[] };
+      const body = await fetchSessionsOnce("/api/console/sessions");
+      if (!mountedRef.current || seq !== sessionsReqSeq.current) return;
       setSessions(body.sessions);
     } catch (loadError) {
+      if (!mountedRef.current || seq !== sessionsReqSeq.current) return;
       setSessionsError(loadError instanceof Error ? loadError.message : "读取登录会话失败");
     } finally {
-      setSessionsLoading(false);
-      setSessionsRefreshing(false);
+      if (mountedRef.current && seq === sessionsReqSeq.current) {
+        setSessionsLoading(false);
+        setSessionsRefreshing(false);
+      }
     }
   }, []);
 
@@ -130,6 +149,13 @@ export function ConsoleAccountSettings() {
     event.preventDefault();
     if (profileSaving || profileLoading) return;
 
+    const trimmedPhone = phone.trim();
+    const trimmedEmail = email.trim();
+    if (!trimmedPhone && !trimmedEmail) {
+      setProfileError("手机号和邮箱至少需要保留一项登录方式");
+      return;
+    }
+
     setProfileError(null);
     setProfileSaving(true);
     try {
@@ -138,10 +164,10 @@ export function ConsoleAccountSettings() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           displayName: displayName.trim() || undefined,
-          phone: phone.trim() || undefined,
-          email: email.trim() || undefined,
+          phone: trimmedPhone || null,
+          email: trimmedEmail || null,
           bossPlatform: "zhipin",
-          bossUsername: bossUsername.trim() || undefined,
+          bossUsername: bossUsername.trim() || null,
         }),
       });
       if (!response.ok) {

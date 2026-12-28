@@ -1,7 +1,7 @@
 "use client";
 
 import { Laptop, Loader2, RefreshCw, Search } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
 import {
@@ -14,7 +14,11 @@ import { ConsoleInput } from "@/components/console/ui/ConsoleFormControls";
 import { ConsoleSelect } from "@/components/console/ui/ConsoleSelect";
 import type { AdminDeviceRecord } from "@/lib/db/admin-devices";
 import { formatDateTime } from "@/lib/format/date-time";
-import { readApiError } from "@/lib/http/read-api-error";
+import { createJsonLoader } from "@/lib/http/create-json-loader";
+
+const fetchAdminDevicesOnce = createJsonLoader<{ devices: AdminDeviceRecord[] }>(
+  "加载全局设备记录失败",
+);
 
 const STATUS_OPTIONS = [
   { value: "all", label: "全部状态" },
@@ -47,21 +51,34 @@ export function AdminDevicesViewer() {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
 
+  const mountedRef = useRef(true);
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadDevices = useCallback(async (isRefresh = false) => {
+    const seq = ++reqSeqRef.current;
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
 
     try {
-      const response = await fetch("/api/admin/devices", { cache: "no-store" });
-      if (!response.ok) throw new Error(await readApiError(response));
-      const body = (await response.json()) as { devices: AdminDeviceRecord[] };
+      const body = await fetchAdminDevicesOnce("/api/admin/devices");
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setDevices(body.devices);
     } catch (loadError) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setError(loadError instanceof Error ? loadError.message : "加载全局设备记录失败");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 

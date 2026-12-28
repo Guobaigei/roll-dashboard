@@ -78,11 +78,19 @@ type AdminUserQueryRow = {
   }>;
 };
 
-function toAdminUserSummary(row: AdminUserQueryRow): AdminUserSummary {
+function toAdminUserSummary(
+  row: AdminUserQueryRow,
+  activeGrantsOverride?: ReadonlyArray<{
+    tenantIds: readonly string[];
+    scopes: readonly string[];
+    revokedAt?: Date | null;
+  }>,
+): AdminUserSummary {
   const phone = row.identities.find((item) => item.type === "phone")?.identifier ?? null;
   const email = row.identities.find((item) => item.type === "email")?.identifier ?? null;
   const bossUsername = row.recruiterBindings[0]?.username ?? null;
-  const activeGrants = row.replyAuthorityGrants.filter((grant) => grant.revokedAt === null);
+  const activeGrants =
+    activeGrantsOverride ?? row.replyAuthorityGrants.filter((grant) => grant.revokedAt === null);
   const effective = mergeEffectiveReplyAuthorityGrants(activeGrants);
 
   return {
@@ -112,10 +120,31 @@ export async function listAdminUsers(filters?: {
   status?: RollUserStatus;
 }): Promise<AdminUserSummary[]> {
   const now = new Date();
+  const query = filters?.q?.trim();
+  const searchWhere = query
+    ? {
+        OR: [
+          { displayName: { contains: query, mode: "insensitive" as const } },
+          {
+            identities: {
+              some: { identifier: { contains: query, mode: "insensitive" as const } },
+            },
+          },
+          {
+            recruiterBindings: {
+              some: { username: { contains: query, mode: "insensitive" as const } },
+            },
+          },
+          ...(isUuid(query) ? [{ id: query }] : []),
+        ],
+      }
+    : {};
+
   const rows = (await prisma.rollUser.findMany({
     where: {
       ...(filters?.role ? { role: filters.role } : {}),
       ...(filters?.status ? { status: filters.status } : {}),
+      ...searchWhere,
     },
     include: {
       identities: {
@@ -170,9 +199,9 @@ export async function listAdminUsers(filters?: {
     take: 250,
   })) as AdminUserQueryRow[];
 
-  const summaries = rows.map(toAdminUserSummary);
-  const query = filters?.q?.trim().toLowerCase();
-  if (!query) {
+  const summaries = rows.map((row) => toAdminUserSummary(row));
+  const lowered = query?.toLowerCase();
+  if (!lowered) {
     return summaries;
   }
 
@@ -180,7 +209,7 @@ export async function listAdminUsers(filters?: {
     [user.displayName, user.phone ?? "", user.email ?? "", user.bossUsername ?? "", user.id]
       .join(" ")
       .toLowerCase()
-      .includes(query),
+      .includes(lowered),
   );
 }
 
@@ -190,44 +219,51 @@ export async function getAdminUserDetail(userId: string): Promise<AdminUserDetai
   }
 
   const now = new Date();
-  const row = (await prisma.rollUser.findUnique({
-    where: { id: userId },
-    include: {
-      identities: {
-        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+  const [row, allActiveGrants] = await Promise.all([
+    prisma.rollUser.findUnique({
+      where: { id: userId },
+      include: {
+        identities: {
+          orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+        },
+        recruiterBindings: {
+          orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+          take: 1,
+        },
+        replyAuthorityGrants: {
+          orderBy: [{ createdAt: "desc" }],
+          take: 50,
+        },
+        authSessions: {
+          where: { revokedAt: null, expiresAt: { gt: now } },
+          orderBy: [{ lastUsedAt: "desc" }],
+          take: 50,
+        },
+        companionWorkspaces: {
+          where: { revokedAt: null },
+          orderBy: [{ createdAt: "desc" }],
+          take: 50,
+        },
+        passwordSetupTokens: {
+          where: { consumedAt: null, expiresAt: { gt: now } },
+          select: { id: true },
+          take: 1,
+        },
       },
-      recruiterBindings: {
-        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
-        take: 1,
-      },
-      replyAuthorityGrants: {
-        orderBy: [{ createdAt: "desc" }],
-        take: 50,
-      },
-      authSessions: {
-        where: { revokedAt: null, expiresAt: { gt: now } },
-        orderBy: [{ lastUsedAt: "desc" }],
-        take: 50,
-      },
-      companionWorkspaces: {
-        where: { revokedAt: null },
-        orderBy: [{ createdAt: "desc" }],
-        take: 50,
-      },
-      passwordSetupTokens: {
-        where: { consumedAt: null, expiresAt: { gt: now } },
-        select: { id: true },
-        take: 1,
-      },
-    },
-  })) as AdminUserQueryRow | null;
+    }) as Promise<AdminUserQueryRow | null>,
+    prisma.userReplyAuthorityGrant.findMany({
+      where: { userId, revokedAt: null },
+      select: { tenantIds: true, scopes: true, revokedAt: true },
+      orderBy: [{ createdAt: "asc" }],
+    }),
+  ]);
 
   if (!row) {
     throw new AppError(404, "USER_NOT_FOUND", "用户不存在");
   }
 
-  const summary = toAdminUserSummary(row);
-  const effectiveGrant = mergeEffectiveReplyAuthorityGrants(row.replyAuthorityGrants);
+  const summary = toAdminUserSummary(row, allActiveGrants);
+  const effectiveGrant = mergeEffectiveReplyAuthorityGrants(allActiveGrants);
 
   return {
     user: summary,
@@ -310,9 +346,22 @@ export async function updateAdminUser(input: {
     const staysActiveAdmin = nextRole === "admin" && nextStatus === "active";
 
     if (wasActiveAdmin && !staysActiveAdmin) {
-      const activeAdminCount = await tx.rollUser.count({
-        where: { role: "admin", status: "active" },
-      });
+      let activeAdminCount: number;
+      if (typeof tx.$queryRaw === "function") {
+        // Row-lock all active admin records in deterministic ID order so concurrent
+        // mutual demotion/disable requests serialize and cannot leave zero admins.
+        const lockedAdmins = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM roll_users
+          WHERE role = 'admin' AND status = 'active'
+          ORDER BY id ASC
+          FOR UPDATE
+        `;
+        activeAdminCount = lockedAdmins.length;
+      } else {
+        activeAdminCount = await tx.rollUser.count({
+          where: { role: "admin", status: "active" },
+        });
+      }
       if (activeAdminCount <= 1) {
         throw new AppError(409, "LAST_ADMIN_REQUIRED", "系统至少需要保留一名活跃管理员");
       }

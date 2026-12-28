@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
@@ -27,6 +27,7 @@ import {
 import { ConsoleField, ConsoleInput } from "@/components/console/ui/ConsoleFormControls";
 import { consoleToast } from "@/components/console/ui/ConsoleToast";
 import { formatDateTime } from "@/lib/format/date-time";
+import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
 
 type WorkspaceStatus = "pending" | "paired" | "expired" | "revoked";
@@ -63,6 +64,7 @@ type IssuedEnrollment = {
 };
 
 const CLI_QUICK_COMMAND = "roll login && roll companion enroll --workspace /path/to/your/workspace";
+const fetchWorkspacesOnce = createJsonLoader<WorkspacesPayload>("读取设备列表失败");
 
 function formatPlatformLabel(platform: string | null): string {
   if (platform === "darwin") return "macOS";
@@ -103,27 +105,36 @@ export function ConsoleDeviceManager() {
   const [showHistory, setShowHistory] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadWorkspaces = useCallback(async (mode: "initial" | "refresh" = "initial") => {
+    const seq = ++reqSeqRef.current;
     if (mode === "initial") setLoading(true);
     else setRefreshing(true);
     setLoadError(null);
 
     try {
-      const response = await fetch("/api/companion/workspaces", { cache: "no-store" });
-      if (!response.ok) {
-        setLoadError(await readApiError(response));
-        return;
-      }
-
-      const data = (await response.json()) as WorkspacesPayload;
+      const data = await fetchWorkspacesOnce("/api/companion/workspaces");
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setWorkspaces(data.workspaces);
       setRelayHost(data.relayHost);
       setRelayStatusUnavailable(data.relayStatusUnavailable);
-    } catch {
-      setLoadError("读取设备列表失败，请稍后重试");
+    } catch (error) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
+      setLoadError(error instanceof Error ? error.message : "读取设备列表失败，请稍后重试");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 

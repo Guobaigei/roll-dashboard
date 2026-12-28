@@ -26,8 +26,45 @@ const users = new Map([
     userId,
     {
       id: userId,
+      displayName: "测试用户",
+      role: "operator",
       status: "active",
       passwordHash: initialPasswordHash,
+      createdAt: new Date(Date.now() - 3600_000),
+      updatedAt: new Date(Date.now() - 3600_000),
+      identities: [
+        {
+          id: randomUUID(),
+          userId,
+          type: "phone",
+          identifier: "+8613800001111",
+          isPrimary: true,
+          verifiedAt: null,
+          createdAt: new Date(Date.now() - 3600_000),
+          updatedAt: new Date(Date.now() - 3600_000),
+        },
+        {
+          id: randomUUID(),
+          userId,
+          type: "email",
+          identifier: "member@duliday.com",
+          isPrimary: false,
+          verifiedAt: null,
+          createdAt: new Date(Date.now() - 3600_000),
+          updatedAt: new Date(Date.now() - 3600_000),
+        },
+      ],
+      recruiterBindings: [
+        {
+          id: randomUUID(),
+          userId,
+          platform: "zhipin",
+          username: "boss-member",
+          isPrimary: true,
+          createdAt: new Date(Date.now() - 3600_000),
+          updatedAt: new Date(Date.now() - 3600_000),
+        },
+      ],
     },
   ],
 ]);
@@ -139,13 +176,81 @@ const deviceRows = [
   },
 ];
 
-globalThis.prisma = {
+const mockPrisma = {
   rollUser: {
     findUnique: async ({ where }) => users.get(where.id) ?? null,
+    findUniqueOrThrow: async ({ where }) => {
+      const target = users.get(where.id);
+      if (!target) throw new Error("not found");
+      return target;
+    },
     update: async ({ where, data }) => {
       const target = users.get(where.id);
-      Object.assign(target, data);
+      Object.assign(target, data, { updatedAt: new Date() });
       return target;
+    },
+  },
+  userIdentity: {
+    delete: async ({ where }) => {
+      for (const user of users.values()) {
+        const index = user.identities.findIndex((item) => item.id === where.id);
+        if (index >= 0) {
+          user.identities.splice(index, 1);
+          return;
+        }
+      }
+    },
+    update: async ({ where, data }) => {
+      for (const user of users.values()) {
+        const item = user.identities.find((entry) => entry.id === where.id);
+        if (item) {
+          Object.assign(item, data, { updatedAt: new Date() });
+          return item;
+        }
+      }
+    },
+    create: async ({ data }) => {
+      const user = users.get(data.userId);
+      const created = {
+        id: randomUUID(),
+        verifiedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...data,
+      };
+      user.identities.push(created);
+      return created;
+    },
+  },
+  userRecruiterBinding: {
+    deleteMany: async ({ where }) => {
+      const user = users.get(where.userId);
+      if (!user) return { count: 0 };
+      const before = user.recruiterBindings.length;
+      user.recruiterBindings = user.recruiterBindings.filter(
+        (binding) => binding.platform !== where.platform,
+      );
+      return { count: before - user.recruiterBindings.length };
+    },
+    update: async ({ where, data }) => {
+      for (const user of users.values()) {
+        const item = user.recruiterBindings.find((entry) => entry.id === where.id);
+        if (item) {
+          Object.assign(item, data, { updatedAt: new Date() });
+          return item;
+        }
+      }
+    },
+    create: async ({ data }) => {
+      const user = users.get(data.userId);
+      const created = {
+        id: randomUUID(),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...data,
+      };
+      user.recruiterBindings.push(created);
+      return created;
     },
   },
   authSession: {
@@ -196,10 +301,13 @@ globalThis.prisma = {
       deviceRows.filter((row) => !where.status || row.status === where.status),
   },
 };
+mockPrisma.$transaction = async (fn) => fn(mockPrisma);
+globalThis.prisma = mockPrisma;
 
 const authSessions = await import("@/lib/db/auth-sessions");
 const accountSecurity = await import("@/lib/db/account-security");
 const adminDevices = await import("@/lib/db/admin-devices");
+const rollUsers = await import("@/lib/db/roll-users");
 
 test("lists active sessions with current marker and revokes entire token family with ownership checks", async () => {
   const list = await authSessions.listUserActiveAuthSessions(userId, currentWebSessionId);
@@ -280,4 +388,23 @@ test("lists global companion devices for admin diagnostics with status and searc
   assert.equal(byKeyword.length, 0); // masked email is te****@duliday.com, raw email not exposed
   const byDisplayName = await adminDevices.listAdminDevices({ q: "测试成员" });
   assert.equal(byDisplayName.length, 1);
+});
+
+test("clears optional email and bossUsername while requiring at least one login identity", async () => {
+  const cleared = await rollUsers.updateRollUserAccount(userId, {
+    displayName: "更新名称",
+    email: null,
+    bossUsername: null,
+  });
+  assert.equal(cleared.display_name, "更新名称");
+  assert.equal(cleared.email, null);
+  assert.equal(cleared.boss_username, null);
+  assert.equal(cleared.phone, "+8613800001111");
+
+  await assert.rejects(
+    rollUsers.updateRollUserAccount(userId, {
+      phone: null,
+    }),
+    { status: 400, code: "AT_LEAST_ONE_IDENTITY_REQUIRED" },
+  );
 });

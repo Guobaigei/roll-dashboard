@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { z } from "zod";
 
 import { authenticateRequest, parseJsonBody } from "@/lib/auth/request-auth";
-import { OptionalEmailSchema, OptionalPhoneSchema } from "@/lib/auth/schemas";
+import { EmailSchema, PhoneSchema } from "@/lib/auth/schemas";
 import { toSafeRollUser, updateRollUserAccount } from "@/lib/db/roll-users";
 import { handleRouteError, jsonOk } from "@/lib/http/responses";
 
@@ -15,13 +15,28 @@ const OptionalTrimmedSchema = z
   .optional()
   .transform((value) => (value ? value : undefined));
 
+const NullableTrimmedSchema = z.preprocess(
+  (value) => (value === null || (typeof value === "string" && value.trim() === "") ? null : value),
+  z.string().trim().min(1).max(120).nullable().optional(),
+);
+
+const NullablePhoneSchema = z.preprocess(
+  (value) => (value === null || (typeof value === "string" && value.trim() === "") ? null : value),
+  PhoneSchema.nullable().optional(),
+);
+
+const NullableEmailSchema = z.preprocess(
+  (value) => (value === null || (typeof value === "string" && value.trim() === "") ? null : value),
+  EmailSchema.nullable().optional(),
+);
+
 const UpdateConsoleAccountSchema = z
   .object({
     displayName: OptionalTrimmedSchema,
-    phone: OptionalPhoneSchema,
-    email: OptionalEmailSchema,
+    phone: NullablePhoneSchema,
+    email: NullableEmailSchema,
     bossPlatform: z.literal("zhipin").default("zhipin"),
-    bossUsername: OptionalTrimmedSchema,
+    bossUsername: NullableTrimmedSchema,
   })
   .strict();
 

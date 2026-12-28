@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Copy, Loader2, Plus, RefreshCw, Ticket, Trash2 } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
@@ -18,7 +18,12 @@ import { consoleToast } from "@/components/console/ui/ConsoleToast";
 import type { RollUserRole } from "@/lib/auth/identifier";
 import type { InvitationSummary } from "@/lib/db/types";
 import { formatDateTime } from "@/lib/format/date-time";
+import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
+
+const fetchInvitationsOnce = createJsonLoader<{ invitations: InvitationSummary[] }>(
+  "加载邀请码失败",
+);
 
 const STATUS_FILTER_OPTIONS = [
   { value: "all", label: "全部状态" },
@@ -79,23 +84,34 @@ export function AdminInvitationsManager() {
   const [revokeTarget, setRevokeTarget] = useState<InvitationSummary | null>(null);
   const [revoking, setRevoking] = useState(false);
 
+  const mountedRef = useRef(true);
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadInvitations = useCallback(async (isRefresh = false) => {
+    const seq = ++reqSeqRef.current;
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
 
     try {
-      const response = await fetch("/api/admin/invitations", { cache: "no-store" });
-      if (!response.ok) {
-        throw new Error(await readApiError(response));
-      }
-      const body = (await response.json()) as { invitations: InvitationSummary[] };
+      const body = await fetchInvitationsOnce("/api/admin/invitations");
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setInvitations(body.invitations);
     } catch (loadError) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setError(loadError instanceof Error ? loadError.message : "加载邀请码失败");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 

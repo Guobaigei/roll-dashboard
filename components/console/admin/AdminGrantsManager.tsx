@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Loader2, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
@@ -35,6 +35,7 @@ import {
 import { ConsoleSelect } from "@/components/console/ui/ConsoleSelect";
 import { consoleToast } from "@/components/console/ui/ConsoleToast";
 import {
+  type EffectiveReplyAuthorityGrant,
   mergeEffectiveReplyAuthorityGrants,
   REPLY_AUTHORITY_AUTH_SCOPES,
   type ReplyAuthorityAuthScope,
@@ -47,7 +48,20 @@ import type {
   AdminUserSummary,
 } from "@/lib/console/admin-types";
 import { formatDateTime } from "@/lib/format/date-time";
+import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
+
+const fetchGrantsOnce = createJsonLoader<{ grants: AdminGrantListItem[] }>("加载授权记录失败");
+const fetchGrantUsersOnce = createJsonLoader<{ users: AdminUserSummary[] }>("加载用户列表失败");
+const fetchTenantCatalogOnce = createJsonLoader<AdminTenantCatalogResponse>("加载租户目录失败");
+
+function buildGrantsUrl(userFilter: string, withRevoked: boolean) {
+  const params = new URLSearchParams();
+  if (userFilter !== "all") params.set("userId", userFilter);
+  if (withRevoked) params.set("includeRevoked", "true");
+  const query = params.toString();
+  return query ? `/api/admin/reply-authority-grants?${query}` : "/api/admin/reply-authority-grants";
+}
 
 const SCOPE_LABELS: Record<ReplyAuthorityAuthScope, string> = {
   "tenant-config:read": "读取租户配置",
@@ -117,53 +131,148 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
+  const [targetUserExistingGrant, setTargetUserExistingGrant] =
+    useState<EffectiveReplyAuthorityGrant | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<AdminGrantListItem | null>(null);
   const [revoking, setRevoking] = useState(false);
 
-  const loadData = useCallback(async (withRevoked: boolean, isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
+  const mountedRef = useRef(true);
+  const grantsReqSeqRef = useRef(0);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadMetadata = useCallback(async () => {
     try {
-      const grantsUrl = withRevoked
-        ? "/api/admin/reply-authority-grants?includeRevoked=true"
-        : "/api/admin/reply-authority-grants";
-
-      const [grantsRes, usersRes, catalogRes] = await Promise.all([
-        fetch(grantsUrl, { cache: "no-store" }),
-        fetch("/api/admin/users", { cache: "no-store" }),
-        fetch("/api/admin/tenants/catalog", { cache: "no-store" }),
+      const [usersBody, catalogBody] = await Promise.all([
+        fetchGrantUsersOnce("/api/admin/users"),
+        fetchTenantCatalogOnce("/api/admin/tenants/catalog"),
       ]);
-
-      if (!grantsRes.ok) throw new Error(await readApiError(grantsRes));
-      if (!usersRes.ok) throw new Error(await readApiError(usersRes));
-      if (!catalogRes.ok) throw new Error(await readApiError(catalogRes));
-
-      const [grantsBody, usersBody, catalogBody] = (await Promise.all([
-        grantsRes.json(),
-        usersRes.json(),
-        catalogRes.json(),
-      ])) as [
-        { grants: AdminGrantListItem[] },
-        { users: AdminUserSummary[] },
-        AdminTenantCatalogResponse,
-      ];
-
-      setGrants(grantsBody.grants);
+      if (!mountedRef.current) return;
       setUsers(usersBody.users);
       setCatalog(catalogBody);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "加载授权数据失败");
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (!mountedRef.current) return;
+      setError(loadError instanceof Error ? loadError.message : "加载用户与租户目录失败");
     }
   }, []);
 
+  const loadGrants = useCallback(
+    async (userFilter: string, withRevoked: boolean, isRefresh = false) => {
+      const seq = ++grantsReqSeqRef.current;
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      setError(null);
+
+      try {
+        const grantsBody = await fetchGrantsOnce(buildGrantsUrl(userFilter, withRevoked));
+        if (!mountedRef.current || seq !== grantsReqSeqRef.current) return;
+        setGrants(grantsBody.grants);
+      } catch (loadError) {
+        if (!mountedRef.current || seq !== grantsReqSeqRef.current) return;
+        setError(loadError instanceof Error ? loadError.message : "加载授权数据失败");
+      } finally {
+        if (mountedRef.current && seq === grantsReqSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
-    void loadData(includeRevoked, false);
-  }, [includeRevoked, loadData]);
+    void loadMetadata();
+  }, [loadMetadata]);
+
+  useEffect(() => {
+    void loadGrants(selectedUserFilter, includeRevoked, false);
+  }, [selectedUserFilter, includeRevoked, loadGrants]);
+
+  useEffect(() => {
+    if (!createOpen || !targetUserId) {
+      setTargetUserExistingGrant(null);
+      return;
+    }
+
+    let cancelled = false;
+    fetchGrantsOnce(buildGrantsUrl(targetUserId, false))
+      .then((body) => {
+        if (cancelled) return;
+        const active = body.grants
+          .filter((grant) => grant.revokedAt === null)
+          .map((grant) => ({
+            tenantIds: grant.tenantIds,
+            scopes: grant.scopes,
+            revokedAt: null,
+          }));
+        setTargetUserExistingGrant(mergeEffectiveReplyAuthorityGrants(active));
+      })
+      .catch(() => {
+        if (!cancelled) setTargetUserExistingGrant(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [createOpen, targetUserId]);
+
+  const crossTenantExpansionWarning = useMemo(() => {
+    if (!targetUserExistingGrant || targetUserExistingGrant.tenantIds.length === 0) {
+      return null;
+    }
+    if (selectedTenants.length === 0) {
+      return null;
+    }
+
+    const merged = mergeEffectiveReplyAuthorityGrants([
+      {
+        tenantIds: targetUserExistingGrant.tenantIds,
+        scopes: targetUserExistingGrant.scopes,
+        revokedAt: null,
+      },
+      {
+        tenantIds: selectedTenants,
+        scopes: selectedScopes,
+        revokedAt: null,
+      },
+    ]);
+
+    const existingTenants = new Set(targetUserExistingGrant.tenantIds);
+    const existingScopes = new Set(targetUserExistingGrant.scopes);
+    const selectedTenantSet = new Set(selectedTenants);
+    const selectedScopeSet = new Set(selectedScopes);
+
+    const existingTenantsGainingNewScopes = targetUserExistingGrant.tenantIds.filter(
+      (id) => !selectedTenantSet.has(id),
+    );
+    const newScopesAdded = merged.scopes.filter((scope) => !existingScopes.has(scope));
+
+    const newTenantsAdded = selectedTenants.filter((id) => !existingTenants.has(id));
+    const inheritedScopes = targetUserExistingGrant.scopes.filter(
+      (scope) => !selectedScopeSet.has(scope),
+    );
+
+    if (
+      (existingTenantsGainingNewScopes.length > 0 && newScopesAdded.length > 0) ||
+      (newTenantsAdded.length > 0 && inheritedScopes.length > 0)
+    ) {
+      return {
+        mergedTenantCount: merged.tenantIds.length,
+        mergedScopeCount: merged.scopes.length,
+        existingTenantsGainingNewScopes,
+        newScopesAdded,
+        newTenantsAdded,
+        inheritedScopes,
+      };
+    }
+
+    return null;
+  }, [targetUserExistingGrant, selectedTenants, selectedScopes]);
 
   const userFilterOptions = useMemo(() => {
     return [
@@ -306,7 +415,7 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
       setCreateOpen(false);
       setCreating(false);
       consoleToast.success("租户授权已生效");
-      await loadData(includeRevoked, true);
+      await loadGrants(selectedUserFilter, includeRevoked, true);
     } catch {
       setCreateError("创建授权失败，请稍后重试");
       setCreating(false);
@@ -329,7 +438,7 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
       }
       setRevokeTarget(null);
       consoleToast.success("授权记录已吊销");
-      await loadData(includeRevoked, true);
+      await loadGrants(selectedUserFilter, includeRevoked, true);
     } catch (revokeError) {
       consoleToast.error(revokeError instanceof Error ? revokeError.message : "吊销授权失败");
     } finally {
@@ -385,7 +494,10 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
         <div className="console-row-actions">
           <ConsoleButton
             disabled={refreshing || loading}
-            onClick={() => void loadData(includeRevoked, true)}
+            onClick={() => {
+              void loadMetadata();
+              void loadGrants(selectedUserFilter, includeRevoked, true);
+            }}
             size="sm"
             variant="secondary"
           >
@@ -629,7 +741,7 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
                   ))}
                   <ComboboxCreate
                     className="console-combobox-create"
-                    minLength={2}
+                    minLength={1}
                     onCreate={(rawQuery) => {
                       const trimmed = rawQuery.trim();
                       if (!TENANT_ID_PATTERN.test(trimmed)) {
@@ -653,13 +765,31 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
                       </span>
                     )}
                   </ComboboxCreate>
-                  <ComboboxEmpty className="console-combobox-empty">
-                    未匹配到目录租户，可继续输入完整 tenantId 添加
-                  </ComboboxEmpty>
                 </ComboboxList>
+                <ComboboxEmpty className="console-combobox-empty">
+                  未匹配到目录租户，可继续输入完整 tenantId 添加
+                </ComboboxEmpty>
               </ComboboxContent>
             </Combobox>
           </div>
+
+          {crossTenantExpansionWarning ? (
+            <ConsoleAlert tone="warning">
+              <strong>跨租户并集权限提示：</strong>
+              权限 Scope 在用户级跨全部有效租户按并集合并。保存后该用户将对共{" "}
+              <strong>{crossTenantExpansionWarning.mergedTenantCount}</strong> 个租户同时拥有{" "}
+              <strong>{crossTenantExpansionWarning.mergedScopeCount}</strong> 项合并权限
+              {crossTenantExpansionWarning.existingTenantsGainingNewScopes.length > 0 &&
+              crossTenantExpansionWarning.newScopesAdded.length > 0
+                ? `（原有租户 ${crossTenantExpansionWarning.existingTenantsGainingNewScopes.join("、")} 将新增 ${crossTenantExpansionWarning.newScopesAdded.join("、")}）`
+                : ""}
+              {crossTenantExpansionWarning.newTenantsAdded.length > 0 &&
+              crossTenantExpansionWarning.inheritedScopes.length > 0
+                ? `（新选租户 ${crossTenantExpansionWarning.newTenantsAdded.join("、")} 将继承原有 ${crossTenantExpansionWarning.inheritedScopes.join("、")}）`
+                : ""}
+              。
+            </ConsoleAlert>
+          ) : null}
 
           <div className="console-field">
             <span className="console-field-label">权限 Scopes（可套用模板后微调）</span>

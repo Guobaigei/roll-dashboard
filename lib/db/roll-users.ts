@@ -251,11 +251,11 @@ export async function registerRollUserWithInvitation(
 
 export type UpdateRollUserAccountInput = {
   displayName?: string;
-  phone?: string;
-  email?: string;
+  phone?: string | null;
+  email?: string | null;
   passwordHash?: string;
   bossPlatform?: string;
-  bossUsername?: string;
+  bossUsername?: string | null;
 };
 
 export async function updateRollUserAccount(
@@ -272,6 +272,21 @@ export async function updateRollUserAccount(
         throw new UnauthorizedError("用户不存在");
       }
 
+      const currentPhone = existing.identities.find((item) => item.type === "phone");
+      const currentEmail = existing.identities.find((item) => item.type === "email");
+      const nextPhone =
+        input.phone === undefined ? (currentPhone?.identifier ?? null) : input.phone;
+      const nextEmail =
+        input.email === undefined ? (currentEmail?.identifier ?? null) : input.email;
+
+      if (!nextPhone && !nextEmail) {
+        throw new AppError(
+          400,
+          "AT_LEAST_ONE_IDENTITY_REQUIRED",
+          "手机号和邮箱至少需要保留一项登录方式",
+        );
+      }
+
       await tx.rollUser.update({
         where: { id: userId },
         data: {
@@ -281,8 +296,17 @@ export async function updateRollUserAccount(
       });
 
       if (input.phone !== undefined) {
-        const currentPhone = existing.identities.find((item) => item.type === "phone");
-        if (currentPhone) {
+        if (input.phone === null) {
+          if (currentPhone) {
+            await tx.userIdentity.delete({ where: { id: currentPhone.id } });
+            if (currentEmail && !currentEmail.isPrimary) {
+              await tx.userIdentity.update({
+                where: { id: currentEmail.id },
+                data: { isPrimary: true },
+              });
+            }
+          }
+        } else if (currentPhone) {
           if (currentPhone.identifier !== input.phone) {
             await tx.userIdentity.update({
               where: { id: currentPhone.id },
@@ -302,8 +326,11 @@ export async function updateRollUserAccount(
       }
 
       if (input.email !== undefined) {
-        const currentEmail = existing.identities.find((item) => item.type === "email");
-        if (currentEmail) {
+        if (input.email === null) {
+          if (currentEmail) {
+            await tx.userIdentity.delete({ where: { id: currentEmail.id } });
+          }
+        } else if (currentEmail) {
           if (currentEmail.identifier !== input.email) {
             await tx.userIdentity.update({
               where: { id: currentEmail.id },
@@ -316,7 +343,7 @@ export async function updateRollUserAccount(
               userId,
               type: "email",
               identifier: input.email,
-              isPrimary: existing.identities.every((item) => item.type !== "phone"),
+              isPrimary: !nextPhone,
             },
           });
         }
@@ -325,7 +352,13 @@ export async function updateRollUserAccount(
       if (input.bossUsername !== undefined) {
         const platform = input.bossPlatform ?? "zhipin";
         const currentBinding = existing.recruiterBindings[0];
-        if (currentBinding) {
+        if (input.bossUsername === null) {
+          if (currentBinding) {
+            await tx.userRecruiterBinding.deleteMany({
+              where: { userId, platform },
+            });
+          }
+        } else if (currentBinding) {
           await tx.userRecruiterBinding.update({
             where: { id: currentBinding.id },
             data: { platform, username: input.bossUsername },
@@ -406,6 +439,13 @@ export async function consumePasswordSetupToken(input: {
           passwordHash: input.passwordHash,
           ...(input.displayName ? { displayName: input.displayName } : {}),
         },
+      });
+
+      // Revoke all previously issued sessions/refresh token families so password resets
+      // immediately sever compromised Web, CLI, and Desktop sessions.
+      await tx.authSession.updateMany({
+        where: { userId: existing.id, revokedAt: null },
+        data: { revokedAt: now },
       });
 
       if (input.phone) {

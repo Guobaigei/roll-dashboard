@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 
 import { authenticateRequest } from "@/lib/auth/request-auth";
+import { clearSessionCookie } from "@/lib/auth/session";
 import { revokeUserAuthSessionFamily } from "@/lib/db/auth-sessions";
 import { handleRouteError, jsonOk } from "@/lib/http/responses";
 
@@ -13,11 +14,14 @@ type RouteContext = {
 
 export async function DELETE(request: NextRequest, context: RouteContext) {
   try {
-    const { user } = await authenticateRequest(request, {
+    const { user, sessionId, authMethod } = await authenticateRequest(request, {
       requireSameOriginForCookie: true,
     });
     const { id } = await context.params;
     const result = await revokeUserAuthSessionFamily(user.id, id);
+    if (authMethod === "cookie" && id === sessionId) {
+      await clearSessionCookie();
+    }
     return jsonOk(
       { ok: true, revokedCount: result.revokedCount },
       { headers: { "Cache-Control": "no-store" } },

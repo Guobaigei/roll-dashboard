@@ -36,7 +36,12 @@ export function ConsoleShell({ children, user }: { children: ReactNode; user: Sa
     if (loggingOut) return;
     setLoggingOut(true);
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) {
+        consoleToast.error("退出登录失败，请重试");
+        setLoggingOut(false);
+        return;
+      }
       router.replace("/login");
       router.refresh();
     } catch {

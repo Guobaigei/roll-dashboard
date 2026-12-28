@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 
+import { enforceRateLimit, getClientIp } from "@/lib/auth/rate-limit";
 import { authenticateRequest, parseJsonBody } from "@/lib/auth/request-auth";
 import { PasswordSchema } from "@/lib/auth/schemas";
 import { changeUserPassword } from "@/lib/db/account-security";
@@ -19,9 +20,25 @@ const ChangePasswordSchema = z
 
 export async function POST(request: NextRequest) {
   try {
+    const ip = getClientIp(request);
+    enforceRateLimit({
+      key: `change-password:ip:${ip}`,
+      limit: 20,
+      windowMs: 60_000,
+      message: "修改密码尝试过于频繁，请 1 分钟后再试",
+    });
+
     const { user, sessionId } = await authenticateRequest(request, {
       requireSameOriginForCookie: true,
     });
+
+    enforceRateLimit({
+      key: `change-password:user:${user.id}`,
+      limit: 8,
+      windowMs: 60_000,
+      message: "该账号修改密码尝试过于频繁，请稍后再试",
+    });
+
     const body = ChangePasswordSchema.parse(await parseJsonBody(request));
     const result = await changeUserPassword({
       userId: user.id,

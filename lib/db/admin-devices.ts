@@ -2,6 +2,10 @@ import "server-only";
 
 import { maskEmail, maskPhone, type RollUserRole } from "@/lib/auth/identifier";
 import { prisma } from "@/lib/db/prisma";
+import { isUuid } from "@/lib/validation/uuid";
+
+export const COMPANION_DEVICE_STATUSES = ["pending", "paired", "revoked", "expired"] as const;
+export type CompanionDeviceStatus = (typeof COMPANION_DEVICE_STATUSES)[number];
 
 export type AdminDeviceRecord = {
   id: string;
@@ -29,9 +33,23 @@ export async function listAdminDevices(filters?: {
   status?: string;
   q?: string;
 }): Promise<AdminDeviceRecord[]> {
+  const query = filters?.q?.trim();
+  const searchWhere = query
+    ? {
+        OR: [
+          { deviceName: { contains: query, mode: "insensitive" as const } },
+          { workspacePath: { contains: query, mode: "insensitive" as const } },
+          { platform: { contains: query, mode: "insensitive" as const } },
+          { user: { displayName: { contains: query, mode: "insensitive" as const } } },
+          ...(isUuid(query) ? [{ workspaceId: query }] : []),
+        ],
+      }
+    : {};
+
   const rows = await prisma.userCompanionWorkspace.findMany({
     where: {
       ...(filters?.status && filters.status !== "all" ? { status: filters.status } : {}),
+      ...searchWhere,
     },
     include: {
       user: {
@@ -73,8 +91,8 @@ export async function listAdminDevices(filters?: {
     };
   });
 
-  const query = filters?.q?.trim().toLowerCase();
-  if (!query) {
+  const lowered = query?.toLowerCase();
+  if (!lowered) {
     return records;
   }
 
@@ -89,6 +107,6 @@ export async function listAdminDevices(filters?: {
     ]
       .join(" ")
       .toLowerCase()
-      .includes(query),
+      .includes(lowered),
   );
 }

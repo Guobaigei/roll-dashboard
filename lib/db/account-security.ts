@@ -1,9 +1,9 @@
 import "server-only";
 
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
-import { revokeOtherUserAuthSessions } from "@/lib/db/auth-sessions";
 import { prisma } from "@/lib/db/prisma";
 import { AppError, UnauthorizedError } from "@/lib/http/errors";
+import { isUuid } from "@/lib/validation/uuid";
 
 export async function changeUserPassword(input: {
   userId: string;
@@ -12,6 +12,10 @@ export async function changeUserPassword(input: {
   newPassword: string;
   revokeOtherSessions: boolean;
 }): Promise<{ revokedSessionCount: number }> {
+  if (!isUuid(input.userId) || !isUuid(input.currentSessionId)) {
+    throw new AppError(400, "INVALID_SESSION_ID", "无效的会话 ID");
+  }
+
   const existing = await prisma.rollUser.findUnique({
     where: { id: input.userId },
     select: { id: true, status: true, passwordHash: true },
@@ -35,15 +39,36 @@ export async function changeUserPassword(input: {
   }
 
   const nextHash = await hashPassword(input.newPassword);
-  await prisma.rollUser.update({
-    where: { id: existing.id },
-    data: { passwordHash: nextHash },
+  const now = new Date();
+
+  const revokedSessionCount = await prisma.$transaction(async (tx) => {
+    await tx.rollUser.update({
+      where: { id: existing.id },
+      data: { passwordHash: nextHash },
+    });
+
+    if (!input.revokeOtherSessions) {
+      return 0;
+    }
+
+    const current = await tx.authSession.findFirst({
+      where: { id: input.currentSessionId, userId: existing.id },
+      select: { id: true, familyId: true },
+    });
+
+    const revoked = await tx.authSession.updateMany({
+      where: {
+        userId: existing.id,
+        revokedAt: null,
+        ...(current
+          ? { familyId: { not: current.familyId } }
+          : { id: { not: input.currentSessionId } }),
+      },
+      data: { revokedAt: now },
+    });
+
+    return revoked.count;
   });
 
-  if (!input.revokeOtherSessions) {
-    return { revokedSessionCount: 0 };
-  }
-
-  const { revokedCount } = await revokeOtherUserAuthSessions(existing.id, input.currentSessionId);
-  return { revokedSessionCount: revokedCount };
+  return { revokedSessionCount };
 }
