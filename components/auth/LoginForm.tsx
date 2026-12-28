@@ -8,7 +8,7 @@ import { type FormEvent, useState } from "react";
 import { RequestOverlay } from "@/components/ui/RequestOverlay";
 import { readApiError } from "@/lib/http/read-api-error";
 
-export function LoginForm({ returnTo = "/operator" }: { returnTo?: string }) {
+export function LoginForm({ returnTo = "/console" }: { returnTo?: string }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -48,7 +48,7 @@ export function LoginForm({ returnTo = "/operator" }: { returnTo?: string }) {
   }
 
   const registerHref =
-    returnTo && returnTo !== "/operator"
+    returnTo && returnTo !== "/console"
       ? `/register?next=${encodeURIComponent(returnTo)}`
       : "/register";
 

@@ -29,13 +29,6 @@ const RecruiterBindingSchema = z
   })
   .strict();
 
-export const AddClientTokenSchema = z
-  .object({
-    clientToken: z.string().trim().min(1, "请输入客户端令牌"),
-    clientTokenLabel: optionalTrimmed,
-  })
-  .strict();
-
 export const UpdateOperatorAccountSchema = z
   .object({
     displayName: optionalTrimmed,

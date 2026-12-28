@@ -27,8 +27,8 @@ export function TopNav({ user }: TopNavProps) {
             <span className="nav-session-user" title={user.displayName}>
               {user.displayName}
             </span>
-            <a className="nav-login-link nav-operator-link" href="/operator">
-              进入后台
+            <a className="nav-login-link nav-operator-link" href="/console">
+              进入控制台
             </a>
           </div>
         ) : (

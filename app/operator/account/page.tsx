@@ -1,5 +1,5 @@
-import { ClientTokenManager } from "@/components/operator/ClientTokenManager";
+import { redirect } from "next/navigation";
 
-export default async function OperatorAccountPage() {
-  return <ClientTokenManager />;
+export default function LegacyOperatorAccountPage() {
+  redirect("/console/account");
 }

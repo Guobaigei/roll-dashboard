@@ -1,5 +1,5 @@
-import { DeviceManager } from "@/components/operator/DeviceManager";
+import { redirect } from "next/navigation";
 
-export default async function OperatorDevicesPage() {
-  return <DeviceManager />;
+export default function LegacyOperatorDevicesPage() {
+  redirect("/console/devices");
 }

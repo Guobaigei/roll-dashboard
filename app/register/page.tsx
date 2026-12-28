@@ -13,7 +13,7 @@ type RegisterPageProps = {
 
 export default async function RegisterPage({ searchParams }: RegisterPageProps) {
   const params = await searchParams;
-  const returnTo = sanitizeReturnTo(params.next, "/operator");
+  const returnTo = sanitizeReturnTo(params.next, "/console");
   const user = await getCurrentUser();
   if (user) {
     redirect(returnTo);
