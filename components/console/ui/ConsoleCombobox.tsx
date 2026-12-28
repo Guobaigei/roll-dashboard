@@ -15,6 +15,7 @@ import {
   ComboboxLabel,
   ComboboxList,
   ComboboxTrigger,
+  ComboboxValue,
   createComboboxController,
 } from "@ui-sdk/react/combobox";
 
@@ -33,5 +34,6 @@ export {
   ComboboxLabel,
   ComboboxList,
   ComboboxTrigger,
+  ComboboxValue,
   createComboboxController,
 };

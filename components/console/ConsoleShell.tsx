@@ -88,7 +88,10 @@ export function ConsoleShell({ children, user }: { children: ReactNode; user: Sa
         size="sm"
         title={user.displayName}
       >
-        <ConsoleSideNav onNavigate={() => setMobileNavOpen(false)} />
+        <ConsoleSideNav
+          isAdmin={user.role === "admin"}
+          onNavigate={() => setMobileNavOpen(false)}
+        />
       </ConsoleDrawer>
 
       <div className="console-frame">
@@ -105,7 +108,7 @@ export function ConsoleShell({ children, user }: { children: ReactNode; user: Sa
               </div>
             </div>
           </div>
-          <ConsoleSideNav />
+          <ConsoleSideNav isAdmin={user.role === "admin"} />
         </aside>
 
         <main className="console-main">{children}</main>

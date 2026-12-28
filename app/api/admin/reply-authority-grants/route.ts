@@ -1,30 +1,19 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 
+import { requireAdminRequest } from "@/lib/auth/admin-request";
 import { CreateReplyAuthorityGrantSchema } from "@/lib/auth/reply-authority-exchange";
-import { authenticateRequest, parseJsonBody } from "@/lib/auth/request-auth";
+import { parseJsonBody } from "@/lib/auth/request-auth";
 import {
   createReplyAuthorityGrant,
-  listReplyAuthorityGrants,
+  listReplyAuthorityGrantsWithUsers,
 } from "@/lib/db/reply-authority-grants";
-import { ForbiddenError } from "@/lib/http/errors";
 import { handleRouteError, jsonOk } from "@/lib/http/responses";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const UserIdQuerySchema = z.string().uuid("无效的 userId 查询参数");
-
-async function requireAdminRequest(
-  request: NextRequest,
-  options?: { requireSameOriginForCookie?: boolean },
-) {
-  const { user } = await authenticateRequest(request, options);
-  if (user.role !== "admin") {
-    throw new ForbiddenError("仅管理员可执行此操作");
-  }
-  return user;
-}
 
 export async function GET(request: NextRequest) {
   try {
@@ -33,7 +22,7 @@ export async function GET(request: NextRequest) {
     const userId = rawUserId ? UserIdQuerySchema.parse(rawUserId) : undefined;
     const includeRevoked = request.nextUrl.searchParams.get("includeRevoked") === "true";
 
-    const grants = await listReplyAuthorityGrants({ userId, includeRevoked });
+    const grants = await listReplyAuthorityGrantsWithUsers({ userId, includeRevoked });
     return jsonOk(
       { grants },
       {
