@@ -1,0 +1,737 @@
+"use client";
+
+import { Check, Loader2, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+
+import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
+import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
+import {
+  Combobox,
+  ComboboxChip,
+  ComboboxChipRemove,
+  ComboboxChips,
+  ComboboxContent,
+  ComboboxCreate,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxItemIndicator,
+  ComboboxLabel,
+  ComboboxList,
+  ComboboxValue,
+} from "@/components/console/ui/ConsoleCombobox";
+import { ConsoleDialog } from "@/components/console/ui/ConsoleDialog";
+import {
+  ConsoleAlert,
+  ConsoleBadge,
+  ConsoleEmptyState,
+} from "@/components/console/ui/ConsoleFeedback";
+import {
+  ConsoleCheckbox,
+  ConsoleField,
+  ConsoleInput,
+  ConsoleSwitch,
+} from "@/components/console/ui/ConsoleFormControls";
+import { ConsoleSelect } from "@/components/console/ui/ConsoleSelect";
+import { consoleToast } from "@/components/console/ui/ConsoleToast";
+import {
+  mergeEffectiveReplyAuthorityGrants,
+  REPLY_AUTHORITY_AUTH_SCOPES,
+  type ReplyAuthorityAuthScope,
+  TENANT_ID_PATTERN,
+} from "@/lib/auth/reply-authority-exchange";
+import type {
+  AdminGrantListItem,
+  AdminTenantCatalogItem,
+  AdminTenantCatalogResponse,
+  AdminUserSummary,
+} from "@/lib/console/admin-types";
+import { formatDateTime } from "@/lib/format/date-time";
+import { readApiError } from "@/lib/http/read-api-error";
+
+const SCOPE_LABELS: Record<ReplyAuthorityAuthScope, string> = {
+  "tenant-config:read": "读取租户配置",
+  "tenant-config:write": "修改租户配置",
+  "brand-config:read": "读取品牌数据",
+  "brand-sync:read": "查看同步历史",
+  "brand-sync:write": "触发品牌同步",
+  "reply-policy:read": "读取回复策略",
+  "reply-policy:write": "修改回复策略",
+  "reply-policy:validate": "校验策略补丁",
+  "reply-policy:preview": "预览回复效果",
+  "reply-policy:judge": "评测回复策略",
+  "reply-feedback:write": "上报智能回复反馈",
+};
+
+const SCOPE_PRESETS: ReadonlyArray<{
+  label: string;
+  scopes: readonly ReplyAuthorityAuthScope[];
+}> = [
+  {
+    label: "标准运营全权限",
+    scopes: [
+      "tenant-config:read",
+      "tenant-config:write",
+      "brand-config:read",
+      "brand-sync:read",
+      "brand-sync:write",
+      "reply-policy:read",
+      "reply-policy:write",
+      "reply-policy:validate",
+      "reply-policy:preview",
+      "reply-policy:judge",
+      "reply-feedback:write",
+    ],
+  },
+  {
+    label: "只读排查",
+    scopes: ["tenant-config:read", "brand-config:read", "brand-sync:read", "reply-policy:read"],
+  },
+  {
+    label: "仅智能回复执行",
+    scopes: ["reply-feedback:write"],
+  },
+];
+
+export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }) {
+  const [grants, setGrants] = useState<AdminGrantListItem[]>([]);
+  const [users, setUsers] = useState<AdminUserSummary[]>([]);
+  const [catalog, setCatalog] = useState<AdminTenantCatalogResponse | null>(null);
+  const [customTenants, setCustomTenants] = useState<string[]>([]);
+
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [selectedUserFilter, setSelectedUserFilter] = useState(initialUserId ?? "all");
+  const [tenantSearch, setTenantSearch] = useState("");
+  const [includeRevoked, setIncludeRevoked] = useState(false);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [targetUserId, setTargetUserId] = useState(initialUserId ?? "");
+  const [selectedTenants, setSelectedTenants] = useState<string[]>([]);
+  const [selectedScopes, setSelectedScopes] = useState<ReplyAuthorityAuthScope[]>([
+    ...SCOPE_PRESETS[0].scopes,
+  ]);
+  const [note, setNote] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  const [revokeTarget, setRevokeTarget] = useState<AdminGrantListItem | null>(null);
+  const [revoking, setRevoking] = useState(false);
+
+  const loadData = useCallback(async (withRevoked: boolean, isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+
+    try {
+      const grantsUrl = withRevoked
+        ? "/api/admin/reply-authority-grants?includeRevoked=true"
+        : "/api/admin/reply-authority-grants";
+
+      const [grantsRes, usersRes, catalogRes] = await Promise.all([
+        fetch(grantsUrl, { cache: "no-store" }),
+        fetch("/api/admin/users", { cache: "no-store" }),
+        fetch("/api/admin/tenants/catalog", { cache: "no-store" }),
+      ]);
+
+      if (!grantsRes.ok) throw new Error(await readApiError(grantsRes));
+      if (!usersRes.ok) throw new Error(await readApiError(usersRes));
+      if (!catalogRes.ok) throw new Error(await readApiError(catalogRes));
+
+      const [grantsBody, usersBody, catalogBody] = (await Promise.all([
+        grantsRes.json(),
+        usersRes.json(),
+        catalogRes.json(),
+      ])) as [
+        { grants: AdminGrantListItem[] },
+        { users: AdminUserSummary[] },
+        AdminTenantCatalogResponse,
+      ];
+
+      setGrants(grantsBody.grants);
+      setUsers(usersBody.users);
+      setCatalog(catalogBody);
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : "加载授权数据失败");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData(includeRevoked, false);
+  }, [includeRevoked, loadData]);
+
+  const userFilterOptions = useMemo(() => {
+    return [
+      { value: "all", label: "全部用户" },
+      ...users.map((user) => ({
+        value: user.id,
+        label: `${user.displayName} (${user.maskedPhone ?? user.maskedEmail ?? user.id.slice(0, 8)})`,
+      })),
+    ];
+  }, [users]);
+
+  const activeUserOptions = useMemo(() => {
+    return users
+      .filter((user) => user.status === "active")
+      .map((user) => ({
+        value: user.id,
+        label: `${user.displayName} (${user.maskedPhone ?? user.maskedEmail ?? user.id.slice(0, 8)})`,
+      }));
+  }, [users]);
+
+  const tenantCatalogItems = useMemo(() => {
+    const map = new Map<string, AdminTenantCatalogItem>();
+    for (const item of catalog?.tenants ?? []) {
+      map.set(item.tenantId, item);
+    }
+    for (const customId of customTenants) {
+      if (!map.has(customId)) {
+        map.set(customId, {
+          tenantId: customId,
+          displayName: null,
+          status: null,
+          ready: null,
+        });
+      }
+    }
+    return [...map.values()].sort((a, b) => a.tenantId.localeCompare(b.tenantId));
+  }, [catalog, customTenants]);
+
+  const tenantDisplayMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of tenantCatalogItems) {
+      map.set(
+        item.tenantId,
+        item.displayName ? `${item.displayName} (${item.tenantId})` : item.tenantId,
+      );
+    }
+    return map;
+  }, [tenantCatalogItems]);
+
+  const filteredGrants = useMemo(() => {
+    const q = tenantSearch.trim().toLowerCase();
+    return grants.filter((grant) => {
+      if (selectedUserFilter !== "all" && grant.userId !== selectedUserFilter) return false;
+      if (!q) return true;
+      return [
+        grant.userDisplayName,
+        grant.userIdentifier,
+        grant.note ?? "",
+        ...grant.tenantIds,
+        ...grant.scopes,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [grants, selectedUserFilter, tenantSearch]);
+
+  const selectedUserMerged = useMemo(() => {
+    if (selectedUserFilter === "all") return null;
+    const userGrants = grants
+      .filter((grant) => grant.userId === selectedUserFilter && grant.revokedAt === null)
+      .map((grant) => ({
+        tenantIds: grant.tenantIds,
+        scopes: grant.scopes,
+        revokedAt: null,
+      }));
+    return mergeEffectiveReplyAuthorityGrants(userGrants);
+  }, [grants, selectedUserFilter]);
+
+  const activeCount = useMemo(
+    () => grants.filter((grant) => grant.revokedAt === null).length,
+    [grants],
+  );
+
+  function openCreateDialog() {
+    const canPreselect =
+      selectedUserFilter !== "all" &&
+      activeUserOptions.some((option) => option.value === selectedUserFilter);
+    setTargetUserId(canPreselect ? selectedUserFilter : "");
+    setSelectedTenants([]);
+    setSelectedScopes([...SCOPE_PRESETS[0].scopes]);
+    setNote("");
+    setCreateError(null);
+    setCreateOpen(true);
+  }
+
+  function toggleScope(scope: ReplyAuthorityAuthScope, checked: boolean) {
+    setSelectedScopes((current) => {
+      if (checked) {
+        return current.includes(scope) ? current : [...current, scope];
+      }
+      return current.filter((item) => item !== scope);
+    });
+  }
+
+  async function submitCreate(event: FormEvent) {
+    event.preventDefault();
+    if (creating) return;
+
+    if (!targetUserId) {
+      setCreateError("请选择要授权的目标用户");
+      return;
+    }
+    if (selectedTenants.length === 0) {
+      setCreateError("请至少选择或输入一个租户 ID");
+      return;
+    }
+
+    setCreating(true);
+    setCreateError(null);
+
+    try {
+      const response = await fetch("/api/admin/reply-authority-grants", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: targetUserId,
+          tenantIds: selectedTenants,
+          scopes: selectedScopes,
+          note: note.trim() || undefined,
+        }),
+      });
+
+      if (!response.ok) {
+        setCreateError(await readApiError(response));
+        setCreating(false);
+        return;
+      }
+
+      setCreateOpen(false);
+      setCreating(false);
+      consoleToast.success("租户授权已生效");
+      await loadData(includeRevoked, true);
+    } catch {
+      setCreateError("创建授权失败，请稍后重试");
+      setCreating(false);
+    }
+  }
+
+  async function confirmRevoke() {
+    if (!revokeTarget || revoking) return;
+    setRevoking(true);
+
+    try {
+      const response = await fetch(
+        `/api/admin/reply-authority-grants/${encodeURIComponent(revokeTarget.id)}`,
+        {
+          method: "DELETE",
+        },
+      );
+      if (!response.ok) {
+        throw new Error(await readApiError(response));
+      }
+      setRevokeTarget(null);
+      consoleToast.success("授权记录已吊销");
+      await loadData(includeRevoked, true);
+    } catch (revokeError) {
+      consoleToast.error(revokeError instanceof Error ? revokeError.message : "吊销授权失败");
+    } finally {
+      setRevoking(false);
+    }
+  }
+
+  return (
+    <section className="console-page" aria-labelledby="admin-grants-title">
+      <header className="console-page-header">
+        <div>
+          <p className="console-page-eyebrow">ADMIN_GRANTS</p>
+          <h1 id="admin-grants-title">Reply Authority 租户授权</h1>
+          <p>管理 Roll 账号可访问的招聘租户与操作权限。CLI、桌面端与后台均实时按此授权签发短票。</p>
+        </div>
+        <div className="console-metrics">
+          <div className="console-metric-card">
+            <strong>{activeCount}</strong>
+            <span>生效授权</span>
+          </div>
+          <div className="console-metric-card">
+            <strong>{tenantCatalogItems.length}</strong>
+            <span>目录租户</span>
+          </div>
+        </div>
+      </header>
+
+      <div className="console-toolbar">
+        <div className="console-toolbar-filters">
+          <div style={{ width: 240, flexShrink: 0 }}>
+            <ConsoleSelect
+              ariaLabel="按用户筛选"
+              onValueChange={setSelectedUserFilter}
+              options={userFilterOptions}
+              value={selectedUserFilter}
+            />
+          </div>
+          <div className="console-search-box">
+            <Search className="console-search-icon" size={15} />
+            <ConsoleInput
+              aria-label="按租户或备注搜索"
+              onValueChange={setTenantSearch}
+              placeholder="搜索租户 ID、Scope、用户名或备注..."
+              value={tenantSearch}
+            />
+          </div>
+          <ConsoleSwitch
+            checked={includeRevoked}
+            label="显示已吊销"
+            onCheckedChange={setIncludeRevoked}
+          />
+        </div>
+        <div className="console-row-actions">
+          <ConsoleButton
+            disabled={refreshing || loading}
+            onClick={() => void loadData(includeRevoked, true)}
+            size="sm"
+            variant="secondary"
+          >
+            <RefreshCw className={refreshing ? "spin" : undefined} size={14} />
+            刷新
+          </ConsoleButton>
+          <ConsoleButton onClick={openCreateDialog} size="sm" variant="primary">
+            <Plus size={14} />
+            新建授权
+          </ConsoleButton>
+        </div>
+      </div>
+
+      {catalog?.warning ? <ConsoleAlert tone="info">{catalog.warning}</ConsoleAlert> : null}
+      {error ? <ConsoleAlert tone="error">{error}</ConsoleAlert> : null}
+
+      {selectedUserMerged ? (
+        <section className="console-detail-section">
+          <h3>当前筛选用户的合并最终生效权限</h3>
+          {selectedUserMerged.tenantIds.length === 0 ? (
+            <p style={{ margin: 0, fontSize: 13, color: "var(--fg-muted)" }}>
+              该用户当前没有生效中的租户授权。
+            </p>
+          ) : (
+            <div className="console-form-stack" style={{ gap: 10 }}>
+              <div className="console-scope-chips">
+                {selectedUserMerged.tenantIds.map((tenantId) => (
+                  <span className="console-code-chip" key={tenantId}>
+                    {tenantDisplayMap.get(tenantId) ?? tenantId}
+                  </span>
+                ))}
+              </div>
+              <div className="console-scope-chips">
+                {selectedUserMerged.scopes.map((scope) => (
+                  <ConsoleBadge key={scope} tone="info">
+                    {scope}
+                  </ConsoleBadge>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {loading ? (
+        <div className="console-empty-card">
+          <Loader2 className="spin" size={20} />
+          <p>正在加载授权记录...</p>
+        </div>
+      ) : filteredGrants.length === 0 ? (
+        <ConsoleEmptyState
+          action={
+            <ConsoleButton onClick={openCreateDialog} variant="primary">
+              <Plus size={14} />
+              新增租户授权
+            </ConsoleButton>
+          }
+          description="当前筛选条件下没有 Reply Authority 租户授权记录。"
+          icon={<ShieldCheck size={22} />}
+          title="暂无授权记录"
+        />
+      ) : (
+        <div className="console-table-wrap">
+          <table className="console-table">
+            <thead>
+              <tr>
+                <th>目标用户</th>
+                <th>授权租户</th>
+                <th>权限 Scopes</th>
+                <th>状态</th>
+                <th>备注 / 授予人</th>
+                <th>创建时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredGrants.map((grant) => (
+                <tr key={grant.id}>
+                  <td>
+                    <div className="console-cell-stack">
+                      <strong>{grant.userDisplayName}</strong>
+                      <small>{grant.userIdentifier}</small>
+                    </div>
+                  </td>
+                  <td>
+                    <div className="console-scope-chips">
+                      {grant.tenantIds.map((tenantId) => (
+                        <span className="console-code-chip" key={tenantId}>
+                          {tenantId}
+                        </span>
+                      ))}
+                    </div>
+                  </td>
+                  <td>
+                    <div className="console-scope-chips">
+                      {grant.scopes.length === 0 ? (
+                        <ConsoleBadge tone="neutral">仅基础生成</ConsoleBadge>
+                      ) : (
+                        <>
+                          {grant.scopes.slice(0, 4).map((scope) => (
+                            <ConsoleBadge key={scope} tone="info">
+                              {scope}
+                            </ConsoleBadge>
+                          ))}
+                          {grant.scopes.length > 4 ? (
+                            <ConsoleBadge tone="neutral">+{grant.scopes.length - 4}</ConsoleBadge>
+                          ) : null}
+                        </>
+                      )}
+                    </div>
+                  </td>
+                  <td>
+                    <ConsoleBadge tone={grant.revokedAt ? "danger" : "success"}>
+                      {grant.revokedAt ? "已吊销" : "生效中"}
+                    </ConsoleBadge>
+                  </td>
+                  <td>
+                    <div className="console-cell-stack">
+                      <span>{grant.note || "—"}</span>
+                      {grant.grantedByDisplayName ? (
+                        <small>由 {grant.grantedByDisplayName} 授予</small>
+                      ) : null}
+                    </div>
+                  </td>
+                  <td>{formatDateTime(grant.createdAt)}</td>
+                  <td>
+                    <ConsoleButton
+                      disabled={Boolean(grant.revokedAt)}
+                      onClick={() => setRevokeTarget(grant)}
+                      size="sm"
+                      variant="danger"
+                    >
+                      <Trash2 size={14} />
+                      吊销
+                    </ConsoleButton>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Create Grant Dialog */}
+      <ConsoleDialog
+        description="授权立即生效，多条生效记录会自动按并集为该用户合并。"
+        dismissible={!creating}
+        footer={
+          <>
+            <ConsoleButton
+              disabled={creating}
+              onClick={() => setCreateOpen(false)}
+              variant="secondary"
+            >
+              取消
+            </ConsoleButton>
+            <ConsoleButton
+              disabled={creating}
+              form="create-grant-form"
+              type="submit"
+              variant="primary"
+            >
+              {creating ? <Loader2 className="spin" size={14} /> : <Plus size={14} />}
+              确认授权
+            </ConsoleButton>
+          </>
+        }
+        onOpenChange={(open) => {
+          if (!open && !creating) setCreateOpen(false);
+        }}
+        open={createOpen}
+        size="lg"
+        title="新增 Reply Authority 租户授权"
+      >
+        <form className="console-form-stack" id="create-grant-form" onSubmit={submitCreate}>
+          <ConsoleField label="目标用户">
+            <ConsoleSelect
+              ariaLabel="选择目标用户"
+              disabled={creating}
+              onValueChange={setTargetUserId}
+              options={activeUserOptions}
+              placeholder="请选择活跃用户"
+              value={targetUserId}
+            />
+          </ConsoleField>
+
+          <div className="console-field">
+            <Combobox
+              disabled={creating}
+              multiple
+              onValueChange={setSelectedTenants}
+              value={selectedTenants}
+            >
+              <ComboboxLabel className="console-field-label">
+                授权租户（可搜索多选，或输入新 tenantId 后回车添加）
+              </ComboboxLabel>
+              <ComboboxChips className="console-combobox-chips">
+                <ComboboxValue>
+                  {(state) =>
+                    (state.value as string[]).map((tenantId) => (
+                      <ComboboxChip
+                        className="console-combobox-chip"
+                        key={tenantId}
+                        value={tenantId}
+                      >
+                        <span>{tenantDisplayMap.get(tenantId) ?? tenantId}</span>
+                        <ComboboxChipRemove
+                          aria-label={`移除 ${tenantId}`}
+                          className="console-combobox-chip-remove"
+                        >
+                          <X size={12} />
+                        </ComboboxChipRemove>
+                      </ComboboxChip>
+                    ))
+                  }
+                </ComboboxValue>
+                <ComboboxInput
+                  className="console-combobox-input"
+                  placeholder="输入租户名称或 ID 搜索..."
+                />
+              </ComboboxChips>
+              <ComboboxContent className="console-combobox-content" sideOffset={6}>
+                <ComboboxList>
+                  {tenantCatalogItems.map((item) => (
+                    <ComboboxItem
+                      className="console-combobox-item"
+                      key={item.tenantId}
+                      label={
+                        item.displayName ? `${item.displayName} ${item.tenantId}` : item.tenantId
+                      }
+                      value={item.tenantId}
+                    >
+                      <div className="console-cell-stack">
+                        <strong>{item.displayName || item.tenantId}</strong>
+                        {item.displayName ? <small>{item.tenantId}</small> : null}
+                      </div>
+                      <ComboboxItemIndicator>
+                        <Check size={14} />
+                      </ComboboxItemIndicator>
+                    </ComboboxItem>
+                  ))}
+                  <ComboboxCreate
+                    className="console-combobox-create"
+                    minLength={2}
+                    onCreate={(rawQuery) => {
+                      const trimmed = rawQuery.trim();
+                      if (!TENANT_ID_PATTERN.test(trimmed)) {
+                        consoleToast.error(
+                          "tenantId 只能包含字母、数字、下划线或连字符，且长度不超过 64",
+                        );
+                        return;
+                      }
+                      setCustomTenants((list) =>
+                        list.includes(trimmed) ? list : [...list, trimmed],
+                      );
+                      setSelectedTenants((list) =>
+                        list.includes(trimmed) ? list : [...list, trimmed],
+                      );
+                    }}
+                  >
+                    {(state) => (
+                      <span>
+                        <Plus size={13} style={{ verticalAlign: "-2px", marginRight: 6 }} />
+                        添加自定义租户 ID：{state.query}
+                      </span>
+                    )}
+                  </ComboboxCreate>
+                  <ComboboxEmpty className="console-combobox-empty">
+                    未匹配到目录租户，可继续输入完整 tenantId 添加
+                  </ComboboxEmpty>
+                </ComboboxList>
+              </ComboboxContent>
+            </Combobox>
+          </div>
+
+          <div className="console-field">
+            <span className="console-field-label">权限 Scopes（可套用模板后微调）</span>
+            <div className="console-preset-row">
+              {SCOPE_PRESETS.map((preset) => (
+                <ConsoleButton
+                  disabled={creating}
+                  key={preset.label}
+                  onClick={() => setSelectedScopes([...preset.scopes])}
+                  size="sm"
+                  variant="secondary"
+                >
+                  {preset.label}
+                </ConsoleButton>
+              ))}
+              <ConsoleButton
+                disabled={creating}
+                onClick={() => setSelectedScopes([])}
+                size="sm"
+                variant="ghost"
+              >
+                清空
+              </ConsoleButton>
+            </div>
+            <div className="console-scope-grid">
+              {REPLY_AUTHORITY_AUTH_SCOPES.map((scope) => (
+                <ConsoleCheckbox
+                  checked={selectedScopes.includes(scope)}
+                  disabled={creating}
+                  key={scope}
+                  label={
+                    <span>
+                      <strong>{SCOPE_LABELS[scope]}</strong>{" "}
+                      <small style={{ color: "var(--fg-dim)" }}>{scope}</small>
+                    </span>
+                  }
+                  onCheckedChange={(checked) => toggleScope(scope, checked)}
+                />
+              ))}
+            </div>
+          </div>
+
+          <ConsoleField label="备注（可选）">
+            <ConsoleInput
+              disabled={creating}
+              onValueChange={setNote}
+              placeholder="例如：成都运营负责租户授权"
+              value={note}
+            />
+          </ConsoleField>
+
+          {createError ? <ConsoleAlert tone="error">{createError}</ConsoleAlert> : null}
+        </form>
+      </ConsoleDialog>
+
+      {/* Revoke Grant Confirmation */}
+      <ConfirmDialog
+        confirmLabel="确认吊销"
+        description={
+          revokeTarget
+            ? `吊销「${revokeTarget.userDisplayName}」的这条授权记录（租户：${revokeTarget.tenantIds.join("、")}）？后续换票与后台访问将不再包含该授权。`
+            : undefined
+        }
+        onConfirm={confirmRevoke}
+        onOpenChange={(open) => {
+          if (!open && !revoking) setRevokeTarget(null);
+        }}
+        open={revokeTarget !== null}
+        pending={revoking}
+        title="吊销租户授权"
+        tone="danger"
+      />
+    </section>
+  );
+}

@@ -1,7 +1,8 @@
 import type { NextRequest } from "next/server";
 
-import { requireAdminUser } from "@/lib/auth/current-user";
+import { requireAdminRequest } from "@/lib/auth/admin-request";
 import { getAuthIssuer } from "@/lib/auth/jwt";
+import { parseJsonBody } from "@/lib/auth/request-auth";
 import { CreateInvitationSchema } from "@/lib/auth/schemas";
 import { createInvitation, listInvitations } from "@/lib/db/invitations";
 import { handleRouteError, jsonOk } from "@/lib/http/responses";
@@ -9,9 +10,9 @@ import { handleRouteError, jsonOk } from "@/lib/http/responses";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    await requireAdminUser();
+    await requireAdminRequest(request);
     const invitations = await listInvitations();
     return jsonOk({ invitations }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
@@ -21,8 +22,10 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    const admin = await requireAdminUser();
-    const body = CreateInvitationSchema.parse(await request.json());
+    const admin = await requireAdminRequest(request, {
+      requireSameOriginForCookie: true,
+    });
+    const body = CreateInvitationSchema.parse(await parseJsonBody(request));
     const { invitation, inviteCode } = await createInvitation({
       createdByUserId: admin.id,
       role: body.role,

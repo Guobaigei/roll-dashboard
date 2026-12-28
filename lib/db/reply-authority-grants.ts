@@ -2,13 +2,19 @@ import "server-only";
 
 import type { UserReplyAuthorityGrant } from "@prisma/client";
 
+import { maskEmail, maskPhone, type RollUserRole } from "@/lib/auth/identifier";
 import {
   type EffectiveReplyAuthorityGrant,
   mergeEffectiveReplyAuthorityGrants,
   type ReplyAuthorityAuthScope,
 } from "@/lib/auth/reply-authority-exchange";
+import type { AdminGrantListItem } from "@/lib/console/admin-types";
 import { prisma } from "@/lib/db/prisma";
 import { AppError } from "@/lib/http/errors";
+
+function asRole(value: string): RollUserRole {
+  return value === "admin" || value === "operator" ? value : "user";
+}
 
 export type ReplyAuthorityGrantDto = {
   id: string;
@@ -64,6 +70,58 @@ export async function listReplyAuthorityGrants(options?: {
   });
 
   return rows.map(toGrantDto);
+}
+
+export async function listReplyAuthorityGrantsWithUsers(options?: {
+  userId?: string;
+  includeRevoked?: boolean;
+}): Promise<AdminGrantListItem[]> {
+  const rows = await prisma.userReplyAuthorityGrant.findMany({
+    where: {
+      ...(options?.userId ? { userId: options.userId } : {}),
+      ...(options?.includeRevoked ? {} : { revokedAt: null }),
+    },
+    include: {
+      user: {
+        select: {
+          displayName: true,
+          role: true,
+          identities: {
+            where: { type: { in: ["phone", "email"] } },
+            orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+            select: { type: true, identifier: true },
+          },
+        },
+      },
+      grantedBy: {
+        select: { displayName: true },
+      },
+    },
+    orderBy: [{ createdAt: "desc" }],
+    take: 200,
+  });
+
+  return rows.map((row) => {
+    const phone = row.user.identities.find((item) => item.type === "phone")?.identifier ?? null;
+    const email = row.user.identities.find((item) => item.type === "email")?.identifier ?? null;
+    const userIdentifier = maskPhone(phone) ?? maskEmail(email) ?? row.userId.slice(0, 8);
+
+    return {
+      id: row.id,
+      userId: row.userId,
+      userDisplayName: row.user.displayName,
+      userIdentifier,
+      userRole: asRole(row.user.role),
+      tenantIds: row.tenantIds,
+      scopes: row.scopes as ReplyAuthorityAuthScope[],
+      note: row.note,
+      grantedByUserId: row.grantedByUserId,
+      grantedByDisplayName: row.grantedBy?.displayName ?? null,
+      revokedAt: row.revokedAt ? row.revokedAt.toISOString() : null,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  });
 }
 
 export async function createReplyAuthorityGrant(input: {

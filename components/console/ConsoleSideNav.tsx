@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, Laptop, Settings } from "lucide-react";
+import { Building2, KeyRound, Laptop, Settings, ShieldCheck, Ticket, Users } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -32,7 +32,34 @@ const WORKSPACE_NAV_ITEMS: readonly NavItem[] = [
   },
 ];
 
-export function ConsoleSideNav({ onNavigate }: { onNavigate?: () => void }) {
+const ADMIN_NAV_ITEMS: readonly NavItem[] = [
+  {
+    href: "/console/admin/users",
+    label: "用户管理",
+    icon: Users,
+    isActive: (pathname) => pathname.startsWith("/console/admin/users"),
+  },
+  {
+    href: "/console/admin/invitations",
+    label: "邀请码",
+    icon: Ticket,
+    isActive: (pathname) => pathname.startsWith("/console/admin/invitations"),
+  },
+  {
+    href: "/console/admin/grants",
+    label: "租户授权",
+    icon: ShieldCheck,
+    isActive: (pathname) => pathname.startsWith("/console/admin/grants"),
+  },
+];
+
+export function ConsoleSideNav({
+  isAdmin = false,
+  onNavigate,
+}: {
+  isAdmin?: boolean;
+  onNavigate?: () => void;
+}) {
   const pathname = usePathname();
 
   return (
@@ -57,6 +84,32 @@ export function ConsoleSideNav({ onNavigate }: { onNavigate?: () => void }) {
           );
         })}
       </div>
+
+      {isAdmin ? (
+        <div className="console-nav-group">
+          <p className="console-nav-heading">
+            <KeyRound size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
+            平台管理
+          </p>
+          {ADMIN_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = item.isActive(pathname);
+
+            return (
+              <Link
+                aria-current={active ? "page" : undefined}
+                className="console-nav-link"
+                href={item.href}
+                key={item.href}
+                onClick={onNavigate}
+              >
+                <Icon size={16} />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </div>
+      ) : null}
     </nav>
   );
 }
