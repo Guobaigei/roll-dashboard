@@ -1,4 +1,5 @@
 import type { ReplyAuthorityAuthScope } from "@/lib/auth/reply-authority-exchange";
+import type { BrandSyncTenantResult } from "@/lib/reply-authority/types";
 
 export type ConsoleLabelTone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
 
@@ -53,6 +54,13 @@ export function formatTenantStatus(
     return { label: "异常", tone: "danger" };
   }
   return { label: status?.trim() || "未知", tone: ready ? "success" : "warning" };
+}
+
+export function formatBrandSyncIssue(result: BrandSyncTenantResult): string | null {
+  if (result.status === "success") return null;
+  return (
+    result.errorMessage || result.error || result.reason || result.errorType || "未返回具体原因"
+  );
 }
 
 export function formatScopeLabel(scope: string): string {

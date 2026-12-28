@@ -1,7 +1,7 @@
 "use client";
 
-import { Check, Copy, Loader2, Plus, RefreshCw, Ticket, Trash2 } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Copy, Loader2, Plus, RefreshCw, Search, Ticket, Trash2 } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
@@ -13,17 +13,33 @@ import {
   type ConsoleTone,
 } from "@/components/console/ui/ConsoleFeedback";
 import { ConsoleField, ConsoleInput } from "@/components/console/ui/ConsoleFormControls";
+import { ConsolePagination } from "@/components/console/ui/ConsolePagination";
 import { ConsoleSelect } from "@/components/console/ui/ConsoleSelect";
 import { consoleToast } from "@/components/console/ui/ConsoleToast";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import type { RollUserRole } from "@/lib/auth/identifier";
+import type { AdminInvitationsPageResult, AdminInvitationsPageSummary } from "@/lib/db/invitations";
 import type { InvitationSummary } from "@/lib/db/types";
 import { formatDateTime } from "@/lib/format/date-time";
 import { createJsonLoader } from "@/lib/http/create-json-loader";
+import { DEFAULT_PAGE_SIZE, type PaginationMeta } from "@/lib/http/pagination";
 import { readApiError } from "@/lib/http/read-api-error";
 
-const fetchInvitationsOnce = createJsonLoader<{ invitations: InvitationSummary[] }>(
-  "加载邀请码失败",
-);
+const fetchInvitationsPageOnce = createJsonLoader<AdminInvitationsPageResult>("加载邀请码失败");
+
+function buildInvitationsUrl(params: {
+  q: string;
+  status: string;
+  page: number;
+  pageSize: number;
+}) {
+  const search = new URLSearchParams();
+  search.set("page", String(params.page));
+  search.set("pageSize", String(params.pageSize));
+  if (params.q.trim()) search.set("q", params.q.trim());
+  if (params.status !== "all") search.set("status", params.status);
+  return `/api/admin/invitations?${search.toString()}`;
+}
 
 const STATUS_FILTER_OPTIONS = [
   { value: "all", label: "全部状态" },
@@ -64,10 +80,26 @@ function roleLabel(role: RollUserRole) {
 
 export function AdminInvitationsManager() {
   const [invitations, setInvitations] = useState<InvitationSummary[]>([]);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    pageSize: DEFAULT_PAGE_SIZE,
+    total: 0,
+    totalPages: 1,
+  });
+  const [summary, setSummary] = useState<AdminInvitationsPageSummary>({
+    total: 0,
+    active: 0,
+    inactive: 0,
+    revoked: 0,
+  });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const debouncedQuery = useDebouncedValue(query, 250, () => setPage(1));
 
   const [createOpen, setCreateOpen] = useState(false);
   const [role, setRole] = useState<RollUserRole>("user");
@@ -86,6 +118,7 @@ export function AdminInvitationsManager() {
 
   const mountedRef = useRef(true);
   const reqSeqRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -94,55 +127,44 @@ export function AdminInvitationsManager() {
     };
   }, []);
 
-  const loadInvitations = useCallback(async (isRefresh = false) => {
-    const seq = ++reqSeqRef.current;
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
+  const loadInvitations = useCallback(
+    async (
+      params: { q: string; status: string; page: number; pageSize: number },
+      isRefresh = false,
+    ) => {
+      const seq = ++reqSeqRef.current;
+      if (isRefresh || hasLoadedOnceRef.current) setRefreshing(true);
+      else setLoading(true);
+      setError(null);
 
-    try {
-      const body = await fetchInvitationsOnce("/api/admin/invitations");
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
-      setInvitations(body.invitations);
-    } catch (loadError) {
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
-      setError(loadError instanceof Error ? loadError.message : "加载邀请码失败");
-    } finally {
-      if (mountedRef.current && seq === reqSeqRef.current) {
-        setLoading(false);
-        setRefreshing(false);
+      try {
+        const body = await fetchInvitationsPageOnce(buildInvitationsUrl(params));
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        hasLoadedOnceRef.current = true;
+        setInvitations(body.invitations);
+        setPagination(body.pagination);
+        setSummary(body.summary);
+        if (body.pagination.page !== params.page) {
+          setPage(body.pagination.page);
+        }
+      } catch (loadError) {
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        setError(loadError instanceof Error ? loadError.message : "加载邀请码失败");
+      } finally {
+        if (mountedRef.current && seq === reqSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
-    void loadInvitations(false);
-  }, [loadInvitations]);
+    void loadInvitations({ q: debouncedQuery, status: statusFilter, page, pageSize }, false);
+  }, [debouncedQuery, statusFilter, page, pageSize, loadInvitations]);
 
-  const metrics = useMemo(() => {
-    let active = 0;
-    let revoked = 0;
-    for (const item of invitations) {
-      const state = invitationState(item).key;
-      if (state === "active") active += 1;
-      if (state === "revoked") revoked += 1;
-    }
-    return {
-      total: invitations.length,
-      active,
-      inactive: invitations.length - active,
-      revoked,
-    };
-  }, [invitations]);
-
-  const filteredInvitations = useMemo(() => {
-    return invitations.filter((item) => {
-      const isActive = invitationState(item).key === "active";
-      if (statusFilter === "active") return isActive;
-      if (statusFilter === "inactive") return !isActive;
-      return true;
-    });
-  }, [invitations, statusFilter]);
+  const hasActiveFilters = query.trim().length > 0 || statusFilter !== "all";
 
   function openCreateDialog() {
     setRole("user");
@@ -197,9 +219,10 @@ export function AdminInvitationsManager() {
 
       const body = (await response.json()) as CreatedInvitationResult;
       setCreatedResult(body);
-      setInvitations((current) => [body.invitation, ...current]);
       setCreating(false);
       consoleToast.success("邀请码已创建");
+      void loadInvitations({ q: debouncedQuery, status: statusFilter, page: 1, pageSize }, true);
+      if (page !== 1) setPage(1);
     } catch {
       setCreateError("创建邀请码失败，请稍后重试");
       setCreating(false);
@@ -230,12 +253,9 @@ export function AdminInvitationsManager() {
       if (!response.ok) {
         throw new Error(await readApiError(response));
       }
-      const body = (await response.json()) as { invitation: InvitationSummary };
-      setInvitations((current) =>
-        current.map((item) => (item.id === body.invitation.id ? body.invitation : item)),
-      );
       setRevokeTarget(null);
       consoleToast.success("邀请码已吊销");
+      await loadInvitations({ q: debouncedQuery, status: statusFilter, page, pageSize }, true);
     } catch (revokeError) {
       consoleToast.error(revokeError instanceof Error ? revokeError.message : "吊销邀请码失败");
     } finally {
@@ -252,11 +272,11 @@ export function AdminInvitationsManager() {
         </div>
         <div className="console-metrics">
           <div className="console-metric-card">
-            <strong>{metrics.active}</strong>
+            <strong>{summary.active}</strong>
             <span>有效可用</span>
           </div>
           <div className="console-metric-card">
-            <strong>{metrics.total}</strong>
+            <strong>{summary.total}</strong>
             <span>历史总计</span>
           </div>
         </div>
@@ -264,10 +284,22 @@ export function AdminInvitationsManager() {
 
       <div className="console-toolbar">
         <div className="console-toolbar-filters">
+          <div className="console-search-box">
+            <Search className="console-search-icon" size={15} />
+            <ConsoleInput
+              aria-label="搜索邀请码"
+              onValueChange={setQuery}
+              placeholder="按邀请码前缀、限定手机号、邮箱或备注搜索..."
+              value={query}
+            />
+          </div>
           <div className="console-filter-select">
             <ConsoleSelect
               ariaLabel="按状态筛选"
-              onValueChange={setStatusFilter}
+              onValueChange={(next) => {
+                setStatusFilter(next);
+                setPage(1);
+              }}
               options={STATUS_FILTER_OPTIONS}
               value={statusFilter}
             />
@@ -276,7 +308,12 @@ export function AdminInvitationsManager() {
         <div className="console-row-actions">
           <ConsoleButton
             disabled={refreshing || loading}
-            onClick={() => void loadInvitations(true)}
+            onClick={() =>
+              void loadInvitations(
+                { q: debouncedQuery, status: statusFilter, page, pageSize },
+                true,
+              )
+            }
             size="sm"
             variant="ghost"
           >
@@ -297,13 +334,21 @@ export function AdminInvitationsManager() {
           <Loader2 className="spin" size={20} />
           <p>正在加载邀请码...</p>
         </div>
-      ) : filteredInvitations.length === 0 ? (
+      ) : invitations.length === 0 ? (
         <ConsoleEmptyState
           action={
             <div className="console-row-actions">
-              {statusFilter !== "all" ? (
-                <ConsoleButton onClick={() => setStatusFilter("all")} size="sm" variant="secondary">
-                  查看全部
+              {hasActiveFilters ? (
+                <ConsoleButton
+                  onClick={() => {
+                    setQuery("");
+                    setStatusFilter("all");
+                    setPage(1);
+                  }}
+                  size="sm"
+                  variant="secondary"
+                >
+                  重置筛选
                 </ConsoleButton>
               ) : null}
               <ConsoleButton onClick={openCreateDialog} size="sm" variant="primary">
@@ -317,61 +362,72 @@ export function AdminInvitationsManager() {
           title="暂无邀请码"
         />
       ) : (
-        <div className="console-table-wrap">
-          <table className="console-table">
-            <thead>
-              <tr>
-                <th>邀请码前缀</th>
-                <th>授予角色</th>
-                <th>限定目标</th>
-                <th>使用次数</th>
-                <th>状态</th>
-                <th>有效期至</th>
-                <th>备注</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredInvitations.map((item) => {
-                const state = invitationState(item);
-                const target = [item.boundPhone, item.boundEmail].filter(Boolean).join(" / ");
+        <>
+          <div className="console-table-wrap">
+            <table className="console-table">
+              <thead>
+                <tr>
+                  <th>邀请码前缀</th>
+                  <th>授予角色</th>
+                  <th>限定目标</th>
+                  <th>使用次数</th>
+                  <th>状态</th>
+                  <th>有效期至</th>
+                  <th>备注</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {invitations.map((item) => {
+                  const state = invitationState(item);
+                  const target = [item.boundPhone, item.boundEmail].filter(Boolean).join(" / ");
 
-                return (
-                  <tr key={item.id}>
-                    <td>
-                      <span className="console-code-chip">{item.codePrefix}-****</span>
-                    </td>
-                    <td>
-                      <ConsoleBadge tone={item.role === "admin" ? "accent" : "info"}>
-                        {roleLabel(item.role)}
-                      </ConsoleBadge>
-                    </td>
-                    <td>{target || "不限"}</td>
-                    <td>
-                      {item.usedCount} / {item.maxUses}
-                    </td>
-                    <td>
-                      <ConsoleBadge tone={state.tone}>{state.label}</ConsoleBadge>
-                    </td>
-                    <td className="console-nowrap">{formatDateTime(item.expiresAt)}</td>
-                    <td>{item.note || "—"}</td>
-                    <td className="console-nowrap">
-                      <ConsoleButton
-                        disabled={state.key !== "active"}
-                        onClick={() => setRevokeTarget(item)}
-                        size="sm"
-                        variant="danger"
-                      >
-                        <Trash2 size={14} />
-                        吊销
-                      </ConsoleButton>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                  return (
+                    <tr key={item.id}>
+                      <td>
+                        <span className="console-code-chip">{item.codePrefix}-****</span>
+                      </td>
+                      <td>
+                        <ConsoleBadge tone={item.role === "admin" ? "accent" : "info"}>
+                          {roleLabel(item.role)}
+                        </ConsoleBadge>
+                      </td>
+                      <td>{target || "不限"}</td>
+                      <td>
+                        {item.usedCount} / {item.maxUses}
+                      </td>
+                      <td>
+                        <ConsoleBadge tone={state.tone}>{state.label}</ConsoleBadge>
+                      </td>
+                      <td className="console-nowrap">{formatDateTime(item.expiresAt)}</td>
+                      <td>{item.note || "—"}</td>
+                      <td className="console-nowrap">
+                        <ConsoleButton
+                          disabled={state.key !== "active"}
+                          onClick={() => setRevokeTarget(item)}
+                          size="sm"
+                          variant="danger"
+                        >
+                          <Trash2 size={14} />
+                          吊销
+                        </ConsoleButton>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <ConsolePagination
+            disabled={refreshing}
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+            pagination={pagination}
+          />
+        </>
       )}
 
       {/* Create Invitation Dialog */}

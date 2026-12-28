@@ -15,7 +15,7 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
@@ -32,21 +32,41 @@ import {
   ConsoleInput,
   ConsoleSeparator,
 } from "@/components/console/ui/ConsoleFormControls";
+import { ConsolePagination } from "@/components/console/ui/ConsolePagination";
 import { ConsoleSelect } from "@/components/console/ui/ConsoleSelect";
 import { consoleToast } from "@/components/console/ui/ConsoleToast";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import type { RollUserRole, RollUserStatus } from "@/lib/auth/identifier";
 import type {
   AdminPasswordSetupLinkResult,
   AdminUserDetail,
   AdminUserSummary,
 } from "@/lib/console/admin-types";
+import type { AdminUsersPageResult, AdminUsersPageSummary } from "@/lib/db/admin-users";
 import { formatScopeLabel } from "@/lib/format/console-labels";
 import { formatDateTime } from "@/lib/format/date-time";
 import { createJsonLoader } from "@/lib/http/create-json-loader";
+import { DEFAULT_PAGE_SIZE, type PaginationMeta } from "@/lib/http/pagination";
 import { readApiError } from "@/lib/http/read-api-error";
 
-const fetchAdminUsersOnce = createJsonLoader<{ users: AdminUserSummary[] }>("加载用户列表失败");
+const fetchAdminUsersPageOnce = createJsonLoader<AdminUsersPageResult>("加载用户列表失败");
 const fetchAdminUserDetailOnce = createJsonLoader<AdminUserDetail>("读取用户详情失败");
+
+function buildAdminUsersUrl(params: {
+  q: string;
+  role: string;
+  status: string;
+  page: number;
+  pageSize: number;
+}) {
+  const search = new URLSearchParams();
+  search.set("page", String(params.page));
+  search.set("pageSize", String(params.pageSize));
+  if (params.q.trim()) search.set("q", params.q.trim());
+  if (params.role !== "all") search.set("role", params.role);
+  if (params.status !== "all") search.set("status", params.status);
+  return `/api/admin/users?${search.toString()}`;
+}
 
 const ROLE_FILTER_OPTIONS = [
   { value: "all", label: "全部角色" },
@@ -99,6 +119,18 @@ export function AdminUsersManager({
   initialStatusFilter?: string;
 }) {
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    pageSize: DEFAULT_PAGE_SIZE,
+    total: 0,
+    totalPages: 1,
+  });
+  const [summary, setSummary] = useState<AdminUsersPageSummary>({
+    totalUsers: 0,
+    activeUsers: 0,
+    pendingSetupUsers: 0,
+    activeAdmins: 0,
+  });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,6 +138,9 @@ export function AdminUsersManager({
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState(initialStatusFilter);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const debouncedQuery = useDebouncedValue(query, 250, () => setPage(1));
 
   const [detailUserId, setDetailUserId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AdminUserDetail | null>(null);
@@ -125,6 +160,7 @@ export function AdminUsersManager({
 
   const mountedRef = useRef(true);
   const reqSeqRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -133,30 +169,51 @@ export function AdminUsersManager({
     };
   }, []);
 
-  const loadUsers = useCallback(async (isRefresh = false) => {
-    const seq = ++reqSeqRef.current;
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
+  const loadUsers = useCallback(
+    async (
+      params: { q: string; role: string; status: string; page: number; pageSize: number },
+      isRefresh = false,
+    ) => {
+      const seq = ++reqSeqRef.current;
+      if (isRefresh || hasLoadedOnceRef.current) setRefreshing(true);
+      else setLoading(true);
+      setError(null);
 
-    try {
-      const body = await fetchAdminUsersOnce("/api/admin/users");
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
-      setUsers(body.users);
-    } catch (loadError) {
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
-      setError(loadError instanceof Error ? loadError.message : "加载用户列表失败");
-    } finally {
-      if (mountedRef.current && seq === reqSeqRef.current) {
-        setLoading(false);
-        setRefreshing(false);
+      try {
+        const body = await fetchAdminUsersPageOnce(buildAdminUsersUrl(params));
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        hasLoadedOnceRef.current = true;
+        setUsers(body.users);
+        setPagination(body.pagination);
+        setSummary(body.summary);
+        if (body.pagination.page !== params.page) {
+          setPage(body.pagination.page);
+        }
+      } catch (loadError) {
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        setError(loadError instanceof Error ? loadError.message : "加载用户列表失败");
+      } finally {
+        if (mountedRef.current && seq === reqSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
-    void loadUsers(false);
-  }, [loadUsers]);
+    void loadUsers(
+      {
+        q: debouncedQuery,
+        role: roleFilter,
+        status: statusFilter,
+        page,
+        pageSize,
+      },
+      false,
+    );
+  }, [debouncedQuery, roleFilter, statusFilter, page, pageSize, loadUsers]);
 
   useEffect(() => {
     if (!detailUserId) {
@@ -188,49 +245,29 @@ export function AdminUsersManager({
     };
   }, [detailUserId]);
 
-  const filteredUsers = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return users.filter((user) => {
-      if (roleFilter !== "all" && user.role !== roleFilter) return false;
-      if (statusFilter === "pending_setup") {
-        if (user.status !== "active" || user.hasPassword) return false;
-      } else if (statusFilter !== "all" && user.status !== statusFilter) {
-        return false;
-      }
-      if (!q) return true;
-      return [
-        user.displayName,
-        user.phone ?? "",
-        user.email ?? "",
-        user.bossUsername ?? "",
-        user.id,
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(q);
-    });
-  }, [users, query, roleFilter, statusFilter]);
-
   const hasActiveFilters =
     query.trim().length > 0 || roleFilter !== "all" || statusFilter !== "all";
+
+  function handleQueryChange(next: string) {
+    setQuery(next);
+  }
+
+  function handleRoleFilterChange(next: string) {
+    setRoleFilter(next);
+    setPage(1);
+  }
+
+  function handleStatusFilterChange(next: string) {
+    setStatusFilter(next);
+    setPage(1);
+  }
 
   function resetFilters() {
     setQuery("");
     setRoleFilter("all");
     setStatusFilter("all");
+    setPage(1);
   }
-
-  const metrics = useMemo(() => {
-    let active = 0;
-    let pendingActivation = 0;
-    let admins = 0;
-    for (const user of users) {
-      if (user.status === "active") active += 1;
-      if (!user.hasPassword) pendingActivation += 1;
-      if (user.role === "admin" && user.status === "active") admins += 1;
-    }
-    return { total: users.length, active, pendingActivation, admins };
-  }, [users]);
 
   function openEditDialog(user: AdminUserSummary) {
     setEditTarget(user);
@@ -270,6 +307,10 @@ export function AdminUsersManager({
             ? `已同步吊销 ${body.revokedSessionCount} 个活跃登录会话`
             : undefined,
       });
+      void loadUsers(
+        { q: debouncedQuery, role: roleFilter, status: statusFilter, page, pageSize },
+        true,
+      );
     } catch {
       setEditError("保存失败，请稍后重试");
       setEditSaving(false);
@@ -333,27 +374,27 @@ export function AdminUsersManager({
         </div>
         <div className="console-metrics">
           <div className="console-metric-card">
-            <strong>{metrics.total}</strong>
+            <strong>{summary.totalUsers}</strong>
             <span>总用户</span>
           </div>
           <div className="console-metric-card">
-            <strong>{metrics.active}</strong>
+            <strong>{summary.activeUsers}</strong>
             <span>活跃</span>
           </div>
           <button
             className="console-metric-card console-metric-card-btn"
             data-active={statusFilter === "pending_setup" ? "true" : "false"}
             onClick={() =>
-              setStatusFilter((current) => (current === "pending_setup" ? "all" : "pending_setup"))
+              handleStatusFilterChange(statusFilter === "pending_setup" ? "all" : "pending_setup")
             }
             title="点击筛选待设密激活账号"
             type="button"
           >
-            <strong>{metrics.pendingActivation}</strong>
+            <strong>{summary.pendingSetupUsers}</strong>
             <span>待设密</span>
           </button>
           <div className="console-metric-card">
-            <strong>{metrics.admins}</strong>
+            <strong>{summary.activeAdmins}</strong>
             <span>管理员</span>
           </div>
         </div>
@@ -365,7 +406,7 @@ export function AdminUsersManager({
             <Search className="console-search-icon" size={15} />
             <ConsoleInput
               aria-label="搜索用户"
-              onValueChange={setQuery}
+              onValueChange={handleQueryChange}
               placeholder="按姓名、手机号、邮箱、Boss 用户名搜索..."
               value={query}
             />
@@ -373,7 +414,7 @@ export function AdminUsersManager({
           <div className="console-filter-select">
             <ConsoleSelect
               ariaLabel="按角色筛选"
-              onValueChange={setRoleFilter}
+              onValueChange={handleRoleFilterChange}
               options={ROLE_FILTER_OPTIONS}
               value={roleFilter}
             />
@@ -381,7 +422,7 @@ export function AdminUsersManager({
           <div className="console-filter-select">
             <ConsoleSelect
               ariaLabel="按状态筛选"
-              onValueChange={setStatusFilter}
+              onValueChange={handleStatusFilterChange}
               options={STATUS_FILTER_OPTIONS}
               value={statusFilter}
             />
@@ -390,7 +431,12 @@ export function AdminUsersManager({
 
         <ConsoleButton
           disabled={refreshing || loading}
-          onClick={() => void loadUsers(true)}
+          onClick={() =>
+            void loadUsers(
+              { q: debouncedQuery, role: roleFilter, status: statusFilter, page, pageSize },
+              true,
+            )
+          }
           size="sm"
           variant="ghost"
         >
@@ -406,7 +452,7 @@ export function AdminUsersManager({
           <Loader2 className="spin" size={20} />
           <p>正在加载用户列表...</p>
         </div>
-      ) : filteredUsers.length === 0 ? (
+      ) : users.length === 0 ? (
         <ConsoleEmptyState
           action={
             hasActiveFilters ? (
@@ -420,108 +466,119 @@ export function AdminUsersManager({
           title="未找到匹配用户"
         />
       ) : (
-        <div className="console-table-wrap">
-          <table className="console-table">
-            <thead>
-              <tr>
-                <th>用户与身份</th>
-                <th>角色</th>
-                <th>状态</th>
-                <th>租户 / 会话 / 设备</th>
-                <th>创建时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredUsers.map((user) => {
-                const role = roleBadge(user.role);
-                const isSelf = user.id === currentAdminId;
+        <>
+          <div className="console-table-wrap">
+            <table className="console-table">
+              <thead>
+                <tr>
+                  <th>用户与身份</th>
+                  <th>角色</th>
+                  <th>状态</th>
+                  <th>租户 / 会话 / 设备</th>
+                  <th>创建时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.map((user) => {
+                  const role = roleBadge(user.role);
+                  const isSelf = user.id === currentAdminId;
 
-                return (
-                  <tr key={user.id}>
-                    <td>
-                      <div className="console-cell-stack">
-                        <strong>
-                          {user.displayName}
-                          {isSelf ? (
-                            <span style={{ marginLeft: 6 }}>
-                              <ConsoleBadge tone="accent">当前账号</ConsoleBadge>
-                            </span>
+                  return (
+                    <tr key={user.id}>
+                      <td>
+                        <div className="console-cell-stack">
+                          <strong>
+                            {user.displayName}
+                            {isSelf ? (
+                              <span style={{ marginLeft: 6 }}>
+                                <ConsoleBadge tone="accent">当前账号</ConsoleBadge>
+                              </span>
+                            ) : null}
+                          </strong>
+                          <small>{userPrimaryContact(user)}</small>
+                          {user.phone && user.email ? <small>{user.email}</small> : null}
+                        </div>
+                      </td>
+                      <td>
+                        <ConsoleBadge tone={role.tone}>{role.label}</ConsoleBadge>
+                      </td>
+                      <td>
+                        <div className="console-scope-chips">
+                          <ConsoleBadge tone={user.status === "active" ? "success" : "danger"}>
+                            {user.status === "active" ? "活跃" : "已禁用"}
+                          </ConsoleBadge>
+                          {!user.hasPassword ? (
+                            <ConsoleBadge tone="warning">待设密激活</ConsoleBadge>
                           ) : null}
-                        </strong>
-                        <small>{userPrimaryContact(user)}</small>
-                        {user.phone && user.email ? <small>{user.email}</small> : null}
-                      </div>
-                    </td>
-                    <td>
-                      <ConsoleBadge tone={role.tone}>{role.label}</ConsoleBadge>
-                    </td>
-                    <td>
-                      <div className="console-scope-chips">
-                        <ConsoleBadge tone={user.status === "active" ? "success" : "danger"}>
-                          {user.status === "active" ? "活跃" : "已禁用"}
-                        </ConsoleBadge>
-                        {!user.hasPassword ? (
-                          <ConsoleBadge tone="warning">待设密激活</ConsoleBadge>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td>
-                      <div className="console-scope-chips">
-                        <ConsoleBadge tone={user.effectiveTenantCount > 0 ? "info" : "neutral"}>
-                          {user.effectiveTenantCount} 租户
-                        </ConsoleBadge>
-                        <ConsoleBadge tone="neutral">{user.activeSessionCount} 会话</ConsoleBadge>
-                        <ConsoleBadge tone="neutral">{user.activeDeviceCount} 设备</ConsoleBadge>
-                      </div>
-                    </td>
-                    <td className="console-nowrap">{formatDateTime(user.createdAt)}</td>
-                    <td className="console-nowrap">
-                      <div className="console-row-actions">
-                        <ConsoleButton
-                          onClick={() => setDetailUserId(user.id)}
-                          size="sm"
-                          variant="ghost"
-                        >
-                          <Eye size={14} />
-                          详情
-                        </ConsoleButton>
-                        <ConsoleButton
-                          disabled={user.status !== "active"}
-                          onClick={() => setSetupConfirmUser(user)}
-                          size="sm"
-                          title={
-                            user.status !== "active"
-                              ? "已禁用账号不能生成设密链接"
-                              : user.hasPassword
-                                ? "签发一次性重置密码链接"
-                                : "签发一次性迁移设密激活链接"
-                          }
-                          variant="ghost"
-                        >
-                          <Link2 size={14} />
-                          {user.hasPassword ? "重置链接" : "设密链接"}
-                        </ConsoleButton>
-                        <ConsoleButton
-                          disabled={isSelf}
-                          onClick={() => openEditDialog(user)}
-                          size="sm"
-                          title={
-                            isSelf ? "不能修改当前登录管理员自身的角色或状态" : "编辑角色与状态"
-                          }
-                          variant="ghost"
-                        >
-                          <UserCog size={14} />
-                          管理
-                        </ConsoleButton>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                        </div>
+                      </td>
+                      <td>
+                        <div className="console-scope-chips">
+                          <ConsoleBadge tone={user.effectiveTenantCount > 0 ? "info" : "neutral"}>
+                            {user.effectiveTenantCount} 租户
+                          </ConsoleBadge>
+                          <ConsoleBadge tone="neutral">{user.activeSessionCount} 会话</ConsoleBadge>
+                          <ConsoleBadge tone="neutral">{user.activeDeviceCount} 设备</ConsoleBadge>
+                        </div>
+                      </td>
+                      <td className="console-nowrap">{formatDateTime(user.createdAt)}</td>
+                      <td className="console-nowrap">
+                        <div className="console-row-actions">
+                          <ConsoleButton
+                            onClick={() => setDetailUserId(user.id)}
+                            size="sm"
+                            variant="ghost"
+                          >
+                            <Eye size={14} />
+                            详情
+                          </ConsoleButton>
+                          <ConsoleButton
+                            disabled={user.status !== "active"}
+                            onClick={() => setSetupConfirmUser(user)}
+                            size="sm"
+                            title={
+                              user.status !== "active"
+                                ? "已禁用账号不能生成设密链接"
+                                : user.hasPassword
+                                  ? "签发一次性重置密码链接"
+                                  : "签发一次性迁移设密激活链接"
+                            }
+                            variant="ghost"
+                          >
+                            <Link2 size={14} />
+                            {user.hasPassword ? "重置链接" : "设密链接"}
+                          </ConsoleButton>
+                          <ConsoleButton
+                            disabled={isSelf}
+                            onClick={() => openEditDialog(user)}
+                            size="sm"
+                            title={
+                              isSelf ? "不能修改当前登录管理员自身的角色或状态" : "编辑角色与状态"
+                            }
+                            variant="ghost"
+                          >
+                            <UserCog size={14} />
+                            管理
+                          </ConsoleButton>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <ConsolePagination
+            disabled={refreshing}
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+            pagination={pagination}
+          />
+        </>
       )}
 
       {/* User Detail Drawer */}

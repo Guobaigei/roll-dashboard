@@ -3,14 +3,15 @@ import { z } from "zod";
 
 import { requireAdminRequest } from "@/lib/auth/admin-request";
 import { ROLL_USER_ROLES, ROLL_USER_STATUSES } from "@/lib/auth/identifier";
-import { listAdminUsers } from "@/lib/db/admin-users";
+import { listAdminUsers, listAdminUsersPage } from "@/lib/db/admin-users";
+import { hasPaginationQuery, parsePaginationParams } from "@/lib/http/pagination";
 import { handleRouteError, jsonOk } from "@/lib/http/responses";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const RoleFilterSchema = z.enum(ROLL_USER_ROLES);
-const StatusFilterSchema = z.enum(ROLL_USER_STATUSES);
+const StatusFilterSchema = z.enum([...ROLL_USER_STATUSES, "pending_setup"]);
 
 export async function GET(request: NextRequest) {
   try {
@@ -23,6 +24,12 @@ export async function GET(request: NextRequest) {
     const role = rawRole && rawRole !== "all" ? RoleFilterSchema.parse(rawRole) : undefined;
     const status =
       rawStatus && rawStatus !== "all" ? StatusFilterSchema.parse(rawStatus) : undefined;
+
+    if (hasPaginationQuery(params)) {
+      const { page, pageSize } = parsePaginationParams(params);
+      const result = await listAdminUsersPage({ q, role, status, page, pageSize });
+      return jsonOk(result, { headers: { "Cache-Control": "no-store" } });
+    }
 
     const users = await listAdminUsers({ q, role, status });
     return jsonOk({ users }, { headers: { "Cache-Control": "no-store" } });

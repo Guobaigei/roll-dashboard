@@ -33,8 +33,10 @@ import {
   ConsoleInput,
   ConsoleSwitch,
 } from "@/components/console/ui/ConsoleFormControls";
+import { ConsolePagination } from "@/components/console/ui/ConsolePagination";
 import { ConsoleSelect } from "@/components/console/ui/ConsoleSelect";
 import { consoleToast } from "@/components/console/ui/ConsoleToast";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import {
   type EffectiveReplyAuthorityGrant,
   mergeEffectiveReplyAuthorityGrants,
@@ -48,6 +50,7 @@ import type {
   AdminTenantCatalogResponse,
   AdminUserSummary,
 } from "@/lib/console/admin-types";
+import type { AdminGrantsPageResult } from "@/lib/db/reply-authority-grants";
 import {
   formatRoleLabel,
   formatScopeLabel,
@@ -55,8 +58,10 @@ import {
 } from "@/lib/format/console-labels";
 import { formatDateTime } from "@/lib/format/date-time";
 import { createJsonLoader } from "@/lib/http/create-json-loader";
+import { DEFAULT_PAGE_SIZE, type PaginationMeta } from "@/lib/http/pagination";
 import { readApiError } from "@/lib/http/read-api-error";
 
+const fetchGrantsPageOnce = createJsonLoader<AdminGrantsPageResult>("加载授权记录失败");
 const fetchGrantsOnce = createJsonLoader<{ grants: AdminGrantListItem[] }>("加载授权记录失败");
 const fetchGrantUsersOnce = createJsonLoader<{ users: AdminUserSummary[] }>("加载用户列表失败");
 const fetchTenantCatalogOnce = createJsonLoader<AdminTenantCatalogResponse>("加载租户目录失败");
@@ -67,6 +72,22 @@ function buildGrantsUrl(userFilter: string, withRevoked: boolean) {
   if (withRevoked) params.set("includeRevoked", "true");
   const query = params.toString();
   return query ? `/api/admin/reply-authority-grants?${query}` : "/api/admin/reply-authority-grants";
+}
+
+function buildGrantsPageUrl(params: {
+  userFilter: string;
+  withRevoked: boolean;
+  q: string;
+  page: number;
+  pageSize: number;
+}) {
+  const search = new URLSearchParams();
+  search.set("page", String(params.page));
+  search.set("pageSize", String(params.pageSize));
+  if (params.userFilter !== "all") search.set("userId", params.userFilter);
+  if (params.withRevoked) search.set("includeRevoked", "true");
+  if (params.q.trim()) search.set("q", params.q.trim());
+  return `/api/admin/reply-authority-grants?${search.toString()}`;
 }
 
 const SCOPE_PRESETS: ReadonlyArray<{
@@ -151,6 +172,16 @@ function groupGrantScopes(scopes: readonly string[]) {
 
 export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }) {
   const [grants, setGrants] = useState<AdminGrantListItem[]>([]);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    pageSize: DEFAULT_PAGE_SIZE,
+    total: 0,
+    totalPages: 1,
+  });
+  const [activeCount, setActiveCount] = useState(0);
+  const [selectedUserMerged, setSelectedUserMerged] = useState<EffectiveReplyAuthorityGrant | null>(
+    null,
+  );
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
   const [catalog, setCatalog] = useState<AdminTenantCatalogResponse | null>(null);
   const [customTenants, setCustomTenants] = useState<string[]>([]);
@@ -162,6 +193,9 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
   const [selectedUserFilter, setSelectedUserFilter] = useState(initialUserId ?? "all");
   const [tenantSearch, setTenantSearch] = useState("");
   const [includeRevoked, setIncludeRevoked] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const debouncedSearch = useDebouncedValue(tenantSearch, 250, () => setPage(1));
 
   const [createOpen, setCreateOpen] = useState(false);
   const [targetUserId, setTargetUserId] = useState(initialUserId ?? "");
@@ -181,6 +215,7 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
 
   const mountedRef = useRef(true);
   const grantsReqSeqRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -204,17 +239,54 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
     }
   }, []);
 
+  const loadSelectedUserMerged = useCallback(async (userFilter: string) => {
+    if (userFilter === "all") {
+      setSelectedUserMerged(null);
+      return;
+    }
+
+    try {
+      const body = await fetchGrantsOnce(buildGrantsUrl(userFilter, false));
+      if (!mountedRef.current) return;
+      const active = body.grants
+        .filter((grant) => grant.revokedAt === null)
+        .map((grant) => ({
+          tenantIds: grant.tenantIds,
+          scopes: grant.scopes,
+          revokedAt: null,
+        }));
+      setSelectedUserMerged(mergeEffectiveReplyAuthorityGrants(active));
+    } catch {
+      if (mountedRef.current) setSelectedUserMerged(null);
+    }
+  }, []);
+
   const loadGrants = useCallback(
-    async (userFilter: string, withRevoked: boolean, isRefresh = false) => {
+    async (
+      params: {
+        userFilter: string;
+        withRevoked: boolean;
+        q: string;
+        page: number;
+        pageSize: number;
+      },
+      isRefresh = false,
+    ) => {
       const seq = ++grantsReqSeqRef.current;
-      if (isRefresh) setRefreshing(true);
+      if (isRefresh || hasLoadedOnceRef.current) setRefreshing(true);
       else setLoading(true);
       setError(null);
 
       try {
-        const grantsBody = await fetchGrantsOnce(buildGrantsUrl(userFilter, withRevoked));
+        const grantsBody = await fetchGrantsPageOnce(buildGrantsPageUrl(params));
         if (!mountedRef.current || seq !== grantsReqSeqRef.current) return;
+        hasLoadedOnceRef.current = true;
         setGrants(grantsBody.grants);
+        setPagination(grantsBody.pagination);
+        setActiveCount(grantsBody.summary.activeCount);
+        if (grantsBody.pagination.page !== params.page) {
+          setPage(grantsBody.pagination.page);
+        }
       } catch (loadError) {
         if (!mountedRef.current || seq !== grantsReqSeqRef.current) return;
         setError(loadError instanceof Error ? loadError.message : "加载授权数据失败");
@@ -233,8 +305,21 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
   }, [loadMetadata]);
 
   useEffect(() => {
-    void loadGrants(selectedUserFilter, includeRevoked, false);
-  }, [selectedUserFilter, includeRevoked, loadGrants]);
+    void loadSelectedUserMerged(selectedUserFilter);
+  }, [selectedUserFilter, loadSelectedUserMerged]);
+
+  useEffect(() => {
+    void loadGrants(
+      {
+        userFilter: selectedUserFilter,
+        withRevoked: includeRevoked,
+        q: debouncedSearch,
+        page,
+        pageSize,
+      },
+      false,
+    );
+  }, [selectedUserFilter, includeRevoked, debouncedSearch, page, pageSize, loadGrants]);
 
   useEffect(() => {
     if (!createOpen || !targetUserId) {
@@ -365,40 +450,6 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
     return map;
   }, [tenantCatalogItems]);
 
-  const filteredGrants = useMemo(() => {
-    const q = tenantSearch.trim().toLowerCase();
-    return grants.filter((grant) => {
-      if (selectedUserFilter !== "all" && grant.userId !== selectedUserFilter) return false;
-      if (!q) return true;
-      return [
-        grant.userDisplayName,
-        grant.userIdentifier,
-        grant.note ?? "",
-        ...grant.tenantIds,
-        ...grant.scopes,
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(q);
-    });
-  }, [grants, selectedUserFilter, tenantSearch]);
-
-  const selectedUserMerged = useMemo(() => {
-    if (selectedUserFilter === "all") return null;
-    const userGrants = grants
-      .filter((grant) => grant.userId === selectedUserFilter && grant.revokedAt === null)
-      .map((grant) => ({
-        tenantIds: grant.tenantIds,
-        scopes: grant.scopes,
-        revokedAt: null,
-      }));
-    return mergeEffectiveReplyAuthorityGrants(userGrants);
-  }, [grants, selectedUserFilter]);
-
-  const activeCount = useMemo(
-    () => grants.filter((grant) => grant.revokedAt === null).length,
-    [grants],
-  );
   const detailGrant = useMemo(
     () => (detailGrantId ? (grants.find((grant) => grant.id === detailGrantId) ?? null) : null),
     [grants, detailGrantId],
@@ -468,7 +519,19 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
       setCreateOpen(false);
       setCreating(false);
       consoleToast.success("租户授权已生效");
-      await loadGrants(selectedUserFilter, includeRevoked, true);
+      await Promise.all([
+        loadSelectedUserMerged(selectedUserFilter),
+        loadGrants(
+          {
+            userFilter: selectedUserFilter,
+            withRevoked: includeRevoked,
+            q: debouncedSearch,
+            page,
+            pageSize,
+          },
+          true,
+        ),
+      ]);
     } catch {
       setCreateError("创建授权失败，请稍后重试");
       setCreating(false);
@@ -495,7 +558,19 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
         setDetailGrantId(null);
       }
       consoleToast.success("授权记录已吊销");
-      await loadGrants(selectedUserFilter, includeRevoked, true);
+      await Promise.all([
+        loadSelectedUserMerged(selectedUserFilter),
+        loadGrants(
+          {
+            userFilter: selectedUserFilter,
+            withRevoked: includeRevoked,
+            q: debouncedSearch,
+            page,
+            pageSize,
+          },
+          true,
+        ),
+      ]);
     } catch (revokeError) {
       consoleToast.error(revokeError instanceof Error ? revokeError.message : "吊销授权失败");
     } finally {
@@ -529,7 +604,10 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
           <div style={{ width: 240, flexShrink: 0 }}>
             <ConsoleSelect
               ariaLabel="按用户筛选"
-              onValueChange={setSelectedUserFilter}
+              onValueChange={(next) => {
+                setSelectedUserFilter(next);
+                setPage(1);
+              }}
               options={userFilterOptions}
               value={selectedUserFilter}
             />
@@ -546,7 +624,10 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
           <ConsoleSwitch
             checked={includeRevoked}
             label="显示已吊销"
-            onCheckedChange={setIncludeRevoked}
+            onCheckedChange={(next) => {
+              setIncludeRevoked(next);
+              setPage(1);
+            }}
           />
         </div>
         <div className="console-row-actions">
@@ -554,7 +635,17 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
             disabled={refreshing || loading}
             onClick={() => {
               void loadMetadata();
-              void loadGrants(selectedUserFilter, includeRevoked, true);
+              void loadSelectedUserMerged(selectedUserFilter);
+              void loadGrants(
+                {
+                  userFilter: selectedUserFilter,
+                  withRevoked: includeRevoked,
+                  q: debouncedSearch,
+                  page,
+                  pageSize,
+                },
+                true,
+              );
             }}
             size="sm"
             variant="ghost"
@@ -605,7 +696,7 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
           <Loader2 className="spin" size={20} />
           <p>正在加载授权记录...</p>
         </div>
-      ) : filteredGrants.length === 0 ? (
+      ) : grants.length === 0 ? (
         <ConsoleEmptyState
           action={
             <div className="console-row-actions">
@@ -615,6 +706,7 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
                     setSelectedUserFilter("all");
                     setTenantSearch("");
                     setIncludeRevoked(false);
+                    setPage(1);
                   }}
                   size="sm"
                   variant="secondary"
@@ -633,103 +725,114 @@ export function AdminGrantsManager({ initialUserId }: { initialUserId?: string }
           title="暂无授权记录"
         />
       ) : (
-        <div className="console-table-wrap">
-          <table className="console-table">
-            <thead>
-              <tr>
-                <th>目标用户</th>
-                <th>授权租户</th>
-                <th>权限 Scopes</th>
-                <th>状态</th>
-                <th>备注 / 授予人</th>
-                <th>创建时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredGrants.map((grant) => (
-                <tr key={grant.id}>
-                  <td>
-                    <div className="console-cell-stack">
-                      <strong>{grant.userDisplayName}</strong>
-                      <small>{grant.userIdentifier}</small>
-                    </div>
-                  </td>
-                  <td>
-                    <div className="console-scope-chips">
-                      {grant.tenantIds.map((tenantId) => (
-                        <span className="console-code-chip" key={tenantId}>
-                          {tenantId}
-                        </span>
-                      ))}
-                    </div>
-                  </td>
-                  <td>
-                    <div className="console-scope-chips">
-                      {grant.scopes.length === 0 ? (
-                        <ConsoleBadge tone="neutral">仅基础生成</ConsoleBadge>
-                      ) : (
-                        <>
-                          {grant.scopes.slice(0, 4).map((scope) => (
-                            <ConsoleBadge key={scope} title={scope} tone="info">
-                              {formatScopeLabel(scope)}
-                            </ConsoleBadge>
-                          ))}
-                          {grant.scopes.length > 4 ? (
-                            <button
-                              aria-label={`查看全部 ${grant.scopes.length} 项权限`}
-                              className="console-scope-more-btn"
-                              onClick={() => setDetailGrantId(grant.id)}
-                              title={`点击查看全部 ${grant.scopes.length} 项权限明细`}
-                              type="button"
-                            >
-                              +{grant.scopes.length - 4}
-                            </button>
-                          ) : null}
-                        </>
-                      )}
-                    </div>
-                  </td>
-                  <td>
-                    <ConsoleBadge tone={grant.revokedAt ? "danger" : "success"}>
-                      {grant.revokedAt ? "已吊销" : "生效中"}
-                    </ConsoleBadge>
-                  </td>
-                  <td>
-                    <div className="console-cell-stack">
-                      <span>{grant.note || "—"}</span>
-                      {grant.grantedByDisplayName ? (
-                        <small>由 {grant.grantedByDisplayName} 授予</small>
-                      ) : null}
-                    </div>
-                  </td>
-                  <td className="console-nowrap">{formatDateTime(grant.createdAt)}</td>
-                  <td className="console-nowrap">
-                    <div className="console-row-actions">
-                      <ConsoleButton
-                        onClick={() => setDetailGrantId(grant.id)}
-                        size="sm"
-                        variant="ghost"
-                      >
-                        <Eye size={14} />
-                        详情
-                      </ConsoleButton>
-                      <ConsoleButton
-                        disabled={Boolean(grant.revokedAt)}
-                        onClick={() => setRevokeTarget(grant)}
-                        size="sm"
-                        variant="danger"
-                      >
-                        <Trash2 size={14} />
-                        吊销
-                      </ConsoleButton>
-                    </div>
-                  </td>
+        <>
+          <div className="console-table-wrap">
+            <table className="console-table">
+              <thead>
+                <tr>
+                  <th>目标用户</th>
+                  <th>授权租户</th>
+                  <th>权限 Scopes</th>
+                  <th>状态</th>
+                  <th>备注 / 授予人</th>
+                  <th>创建时间</th>
+                  <th>操作</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {grants.map((grant) => (
+                  <tr key={grant.id}>
+                    <td>
+                      <div className="console-cell-stack">
+                        <strong>{grant.userDisplayName}</strong>
+                        <small>{grant.userIdentifier}</small>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="console-scope-chips">
+                        {grant.tenantIds.map((tenantId) => (
+                          <span className="console-code-chip" key={tenantId}>
+                            {tenantId}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="console-scope-chips">
+                        {grant.scopes.length === 0 ? (
+                          <ConsoleBadge tone="neutral">仅基础生成</ConsoleBadge>
+                        ) : (
+                          <>
+                            {grant.scopes.slice(0, 4).map((scope) => (
+                              <ConsoleBadge key={scope} title={scope} tone="info">
+                                {formatScopeLabel(scope)}
+                              </ConsoleBadge>
+                            ))}
+                            {grant.scopes.length > 4 ? (
+                              <button
+                                aria-label={`查看全部 ${grant.scopes.length} 项权限`}
+                                className="console-scope-more-btn"
+                                onClick={() => setDetailGrantId(grant.id)}
+                                title={`点击查看全部 ${grant.scopes.length} 项权限明细`}
+                                type="button"
+                              >
+                                +{grant.scopes.length - 4}
+                              </button>
+                            ) : null}
+                          </>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      <ConsoleBadge tone={grant.revokedAt ? "danger" : "success"}>
+                        {grant.revokedAt ? "已吊销" : "生效中"}
+                      </ConsoleBadge>
+                    </td>
+                    <td>
+                      <div className="console-cell-stack">
+                        <span>{grant.note || "—"}</span>
+                        {grant.grantedByDisplayName ? (
+                          <small>由 {grant.grantedByDisplayName} 授予</small>
+                        ) : null}
+                      </div>
+                    </td>
+                    <td className="console-nowrap">{formatDateTime(grant.createdAt)}</td>
+                    <td className="console-nowrap">
+                      <div className="console-row-actions">
+                        <ConsoleButton
+                          onClick={() => setDetailGrantId(grant.id)}
+                          size="sm"
+                          variant="ghost"
+                        >
+                          <Eye size={14} />
+                          详情
+                        </ConsoleButton>
+                        <ConsoleButton
+                          disabled={Boolean(grant.revokedAt)}
+                          onClick={() => setRevokeTarget(grant)}
+                          size="sm"
+                          variant="danger"
+                        >
+                          <Trash2 size={14} />
+                          吊销
+                        </ConsoleButton>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <ConsolePagination
+            disabled={refreshing}
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+            pagination={pagination}
+          />
+        </>
       )}
 
       {/* Create Grant Dialog */}

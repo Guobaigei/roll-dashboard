@@ -4,7 +4,23 @@ import { generateInviteCode, type RollUserRole, sha256Hex } from "@/lib/auth/ide
 import { prisma } from "@/lib/db/prisma";
 import type { InvitationSummary } from "@/lib/db/types";
 import { AppError, ForbiddenError } from "@/lib/http/errors";
+import { buildPaginationMeta, type PaginationMeta } from "@/lib/http/pagination";
 import { isUuid } from "@/lib/validation/uuid";
+
+export type InvitationStatusFilter = "all" | "active" | "inactive";
+
+export type AdminInvitationsPageSummary = {
+  total: number;
+  active: number;
+  inactive: number;
+  revoked: number;
+};
+
+export type AdminInvitationsPageResult = {
+  invitations: InvitationSummary[];
+  pagination: PaginationMeta;
+  summary: AdminInvitationsPageSummary;
+};
 
 function asRole(value: string): RollUserRole {
   return value === "admin" || value === "operator" ? value : "user";
@@ -72,10 +88,79 @@ export async function createInvitation(input: {
 
 export async function listInvitations(limit = 100): Promise<InvitationSummary[]> {
   const rows = await prisma.invitation.findMany({
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: limit,
   });
   return rows.map(toSummary);
+}
+
+export async function listInvitationsPage(input: {
+  status?: InvitationStatusFilter;
+  q?: string;
+  page: number;
+  pageSize: number;
+}): Promise<AdminInvitationsPageResult> {
+  const now = new Date();
+  const query = input.q?.trim();
+  const activeWhere = {
+    revokedAt: null,
+    expiresAt: { gt: now },
+    usedCount: { lt: prisma.invitation.fields.maxUses },
+  };
+  const inactiveWhere = {
+    OR: [
+      { revokedAt: { not: null } },
+      { expiresAt: { lte: now } },
+      { usedCount: { gte: prisma.invitation.fields.maxUses } },
+    ],
+  };
+
+  const statusWhere =
+    input.status === "active" ? activeWhere : input.status === "inactive" ? inactiveWhere : {};
+
+  const searchWhere = query
+    ? {
+        OR: [
+          { codePrefix: { contains: query, mode: "insensitive" as const } },
+          { boundPhone: { contains: query, mode: "insensitive" as const } },
+          { boundEmail: { contains: query, mode: "insensitive" as const } },
+          { note: { contains: query, mode: "insensitive" as const } },
+        ],
+      }
+    : {};
+
+  const where = {
+    AND: [statusWhere, searchWhere],
+  };
+
+  const [filteredTotal, total, active, revoked] = await Promise.all([
+    prisma.invitation.count({ where }),
+    prisma.invitation.count(),
+    prisma.invitation.count({ where: activeWhere }),
+    prisma.invitation.count({ where: { revokedAt: { not: null } } }),
+  ]);
+
+  const pagination = buildPaginationMeta(filteredTotal, input.page, input.pageSize);
+  const rows =
+    filteredTotal === 0
+      ? []
+      : await prisma.invitation.findMany({
+          where,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          skip: (pagination.page - 1) * pagination.pageSize,
+          take: pagination.pageSize,
+        });
+
+  return {
+    invitations: rows.map(toSummary),
+    pagination,
+    summary: {
+      total,
+      active,
+      inactive: Math.max(0, total - active),
+      revoked,
+    },
+  };
 }
 
 export async function revokeInvitation(id: string): Promise<InvitationSummary> {

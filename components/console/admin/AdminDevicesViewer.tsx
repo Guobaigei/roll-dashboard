@@ -1,7 +1,7 @@
 "use client";
 
 import { Laptop, Loader2, RefreshCw, Search } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
 import {
@@ -11,14 +11,33 @@ import {
   type ConsoleTone,
 } from "@/components/console/ui/ConsoleFeedback";
 import { ConsoleInput } from "@/components/console/ui/ConsoleFormControls";
+import { ConsolePagination } from "@/components/console/ui/ConsolePagination";
 import { ConsoleSelect } from "@/components/console/ui/ConsoleSelect";
-import type { AdminDeviceRecord } from "@/lib/db/admin-devices";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import type {
+  AdminDeviceRecord,
+  AdminDevicesPageResult,
+  AdminDevicesPageSummary,
+} from "@/lib/db/admin-devices";
 import { formatDateTime } from "@/lib/format/date-time";
 import { createJsonLoader } from "@/lib/http/create-json-loader";
+import { DEFAULT_PAGE_SIZE, type PaginationMeta } from "@/lib/http/pagination";
 
-const fetchAdminDevicesOnce = createJsonLoader<{ devices: AdminDeviceRecord[] }>(
-  "加载全局设备记录失败",
-);
+const fetchAdminDevicesPageOnce = createJsonLoader<AdminDevicesPageResult>("加载全局设备记录失败");
+
+function buildAdminDevicesUrl(params: {
+  q: string;
+  status: string;
+  page: number;
+  pageSize: number;
+}) {
+  const search = new URLSearchParams();
+  search.set("page", String(params.page));
+  search.set("pageSize", String(params.pageSize));
+  if (params.q.trim()) search.set("q", params.q.trim());
+  if (params.status !== "all") search.set("status", params.status);
+  return `/api/admin/devices?${search.toString()}`;
+}
 
 const STATUS_OPTIONS = [
   { value: "all", label: "全部状态" },
@@ -45,14 +64,28 @@ function formatPlatform(platform: string | null) {
 
 export function AdminDevicesViewer() {
   const [devices, setDevices] = useState<AdminDeviceRecord[]>([]);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    pageSize: DEFAULT_PAGE_SIZE,
+    total: 0,
+    totalPages: 1,
+  });
+  const [summary, setSummary] = useState<AdminDevicesPageSummary>({
+    totalDevices: 0,
+    pairedDevices: 0,
+  });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const debouncedQuery = useDebouncedValue(query, 250, () => setPage(1));
 
   const mountedRef = useRef(true);
   const reqSeqRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -61,54 +94,43 @@ export function AdminDevicesViewer() {
     };
   }, []);
 
-  const loadDevices = useCallback(async (isRefresh = false) => {
-    const seq = ++reqSeqRef.current;
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
+  const loadDevices = useCallback(
+    async (
+      params: { q: string; status: string; page: number; pageSize: number },
+      isRefresh = false,
+    ) => {
+      const seq = ++reqSeqRef.current;
+      if (isRefresh || hasLoadedOnceRef.current) setRefreshing(true);
+      else setLoading(true);
+      setError(null);
 
-    try {
-      const body = await fetchAdminDevicesOnce("/api/admin/devices");
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
-      setDevices(body.devices);
-    } catch (loadError) {
-      if (!mountedRef.current || seq !== reqSeqRef.current) return;
-      setError(loadError instanceof Error ? loadError.message : "加载全局设备记录失败");
-    } finally {
-      if (mountedRef.current && seq === reqSeqRef.current) {
-        setLoading(false);
-        setRefreshing(false);
+      try {
+        const body = await fetchAdminDevicesPageOnce(buildAdminDevicesUrl(params));
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        hasLoadedOnceRef.current = true;
+        setDevices(body.devices);
+        setPagination(body.pagination);
+        setSummary(body.summary);
+        if (body.pagination.page !== params.page) {
+          setPage(body.pagination.page);
+        }
+      } catch (loadError) {
+        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        setError(loadError instanceof Error ? loadError.message : "加载全局设备记录失败");
+      } finally {
+        if (mountedRef.current && seq === reqSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
-    void loadDevices(false);
-  }, [loadDevices]);
+    void loadDevices({ q: debouncedQuery, status: statusFilter, page, pageSize }, false);
+  }, [debouncedQuery, statusFilter, page, pageSize, loadDevices]);
 
-  const filteredDevices = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return devices.filter((item) => {
-      if (statusFilter !== "all" && item.status !== statusFilter) return false;
-      if (!q) return true;
-      return [
-        item.deviceName,
-        item.workspaceId,
-        item.workspacePath ?? "",
-        item.platform ?? "",
-        item.userDisplayName,
-        item.userIdentifier,
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(q);
-    });
-  }, [devices, query, statusFilter]);
-
-  const pairedCount = useMemo(
-    () => devices.filter((item) => item.status === "paired").length,
-    [devices],
-  );
   const hasActiveFilters = query.trim().length > 0 || statusFilter !== "all";
 
   return (
@@ -120,11 +142,11 @@ export function AdminDevicesViewer() {
         </div>
         <div className="console-metrics">
           <div className="console-metric-card">
-            <strong>{pairedCount}</strong>
+            <strong>{summary.pairedDevices}</strong>
             <span>已配对</span>
           </div>
           <div className="console-metric-card">
-            <strong>{devices.length}</strong>
+            <strong>{summary.totalDevices}</strong>
             <span>总记录</span>
           </div>
         </div>
@@ -137,14 +159,17 @@ export function AdminDevicesViewer() {
             <ConsoleInput
               aria-label="搜索全局设备"
               onValueChange={setQuery}
-              placeholder="按用户、设备名、Workspace ID 或目录搜索..."
+              placeholder="按用户、手机号、设备名、Workspace ID 或目录搜索..."
               value={query}
             />
           </div>
           <div className="console-filter-select">
             <ConsoleSelect
               ariaLabel="按状态筛选"
-              onValueChange={setStatusFilter}
+              onValueChange={(next) => {
+                setStatusFilter(next);
+                setPage(1);
+              }}
               options={STATUS_OPTIONS}
               value={statusFilter}
             />
@@ -152,7 +177,9 @@ export function AdminDevicesViewer() {
         </div>
         <ConsoleButton
           disabled={refreshing || loading}
-          onClick={() => void loadDevices(true)}
+          onClick={() =>
+            void loadDevices({ q: debouncedQuery, status: statusFilter, page, pageSize }, true)
+          }
           size="sm"
           variant="ghost"
         >
@@ -168,7 +195,7 @@ export function AdminDevicesViewer() {
           <Loader2 className="spin" size={20} />
           <p>正在加载全局设备记录...</p>
         </div>
-      ) : filteredDevices.length === 0 ? (
+      ) : devices.length === 0 ? (
         <ConsoleEmptyState
           action={
             hasActiveFilters ? (
@@ -176,6 +203,7 @@ export function AdminDevicesViewer() {
                 onClick={() => {
                   setQuery("");
                   setStatusFilter("all");
+                  setPage(1);
                 }}
                 size="sm"
                 variant="secondary"
@@ -189,58 +217,69 @@ export function AdminDevicesViewer() {
           title="暂无设备记录"
         />
       ) : (
-        <div className="console-table-wrap">
-          <table className="console-table">
-            <thead>
-              <tr>
-                <th>所属用户</th>
-                <th>设备与工作区</th>
-                <th>状态</th>
-                <th>平台</th>
-                <th>Workspace ID</th>
-                <th>绑定 / 最近同步</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredDevices.map((item) => {
-                const badge = statusBadge(item.status);
-                return (
-                  <tr key={item.id}>
-                    <td>
-                      <div className="console-cell-stack">
-                        <strong>{item.userDisplayName}</strong>
-                        <small>{item.userIdentifier}</small>
-                      </div>
-                    </td>
-                    <td>
-                      <div className="console-cell-stack">
-                        <strong>{item.deviceName || "未命名设备"}</strong>
-                        {item.workspacePath ? <small>{item.workspacePath}</small> : null}
-                      </div>
-                    </td>
-                    <td className="console-nowrap">
-                      <ConsoleBadge tone={badge.tone}>{badge.label}</ConsoleBadge>
-                    </td>
-                    <td className="console-nowrap">{formatPlatform(item.platform)}</td>
-                    <td className="console-nowrap">
-                      <span className="console-code-chip" title={item.workspaceId}>
-                        {item.workspaceId.slice(0, 8)}...{item.workspaceId.slice(-4)}
-                      </span>
-                    </td>
-                    <td className="console-nowrap">
-                      <div className="console-cell-stack">
-                        <span>{formatDateTime(item.enrolledAt ?? item.createdAt)}</span>
-                        {item.lastSyncedAt ? (
-                          <small>同步 {formatDateTime(item.lastSyncedAt)}</small>
-                        ) : null}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="console-table-wrap">
+            <table className="console-table">
+              <thead>
+                <tr>
+                  <th>所属用户</th>
+                  <th>设备与工作区</th>
+                  <th>状态</th>
+                  <th>平台</th>
+                  <th>Workspace ID</th>
+                  <th>绑定 / 最近同步</th>
+                </tr>
+              </thead>
+              <tbody>
+                {devices.map((item) => {
+                  const badge = statusBadge(item.status);
+                  return (
+                    <tr key={item.id}>
+                      <td>
+                        <div className="console-cell-stack">
+                          <strong>{item.userDisplayName}</strong>
+                          <small>{item.userIdentifier}</small>
+                        </div>
+                      </td>
+                      <td>
+                        <div className="console-cell-stack">
+                          <strong>{item.deviceName || "未命名设备"}</strong>
+                          {item.workspacePath ? <small>{item.workspacePath}</small> : null}
+                        </div>
+                      </td>
+                      <td className="console-nowrap">
+                        <ConsoleBadge tone={badge.tone}>{badge.label}</ConsoleBadge>
+                      </td>
+                      <td className="console-nowrap">{formatPlatform(item.platform)}</td>
+                      <td className="console-nowrap">
+                        <span className="console-code-chip" title={item.workspaceId}>
+                          {item.workspaceId.slice(0, 8)}...{item.workspaceId.slice(-4)}
+                        </span>
+                      </td>
+                      <td className="console-nowrap">
+                        <div className="console-cell-stack">
+                          <span>{formatDateTime(item.enrolledAt ?? item.createdAt)}</span>
+                          {item.lastSyncedAt ? (
+                            <small>同步 {formatDateTime(item.lastSyncedAt)}</small>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <ConsolePagination
+            disabled={refreshing}
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setPageSize(nextSize);
+              setPage(1);
+            }}
+            pagination={pagination}
+          />
+        </>
       )}
     </section>
   );
