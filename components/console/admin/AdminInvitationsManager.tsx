@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Copy, Loader2, Plus, RefreshCw, Ticket, Trash2 } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
@@ -18,7 +18,12 @@ import { consoleToast } from "@/components/console/ui/ConsoleToast";
 import type { RollUserRole } from "@/lib/auth/identifier";
 import type { InvitationSummary } from "@/lib/db/types";
 import { formatDateTime } from "@/lib/format/date-time";
+import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
+
+const fetchInvitationsOnce = createJsonLoader<{ invitations: InvitationSummary[] }>(
+  "加载邀请码失败",
+);
 
 const STATUS_FILTER_OPTIONS = [
   { value: "all", label: "全部状态" },
@@ -27,9 +32,9 @@ const STATUS_FILTER_OPTIONS = [
 ] as const;
 
 const ROLE_OPTIONS = [
-  { value: "user", label: "成员 (user)" },
-  { value: "operator", label: "运营 (operator)" },
-  { value: "admin", label: "管理员 (admin)" },
+  { value: "user", label: "成员" },
+  { value: "operator", label: "运营" },
+  { value: "admin", label: "管理员" },
 ] as const;
 
 type CreatedInvitationResult = {
@@ -79,23 +84,34 @@ export function AdminInvitationsManager() {
   const [revokeTarget, setRevokeTarget] = useState<InvitationSummary | null>(null);
   const [revoking, setRevoking] = useState(false);
 
+  const mountedRef = useRef(true);
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadInvitations = useCallback(async (isRefresh = false) => {
+    const seq = ++reqSeqRef.current;
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
 
     try {
-      const response = await fetch("/api/admin/invitations", { cache: "no-store" });
-      if (!response.ok) {
-        throw new Error(await readApiError(response));
-      }
-      const body = (await response.json()) as { invitations: InvitationSummary[] };
+      const body = await fetchInvitationsOnce("/api/admin/invitations");
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setInvitations(body.invitations);
     } catch (loadError) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setError(loadError instanceof Error ? loadError.message : "加载邀请码失败");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -230,8 +246,7 @@ export function AdminInvitationsManager() {
   return (
     <section className="console-page" aria-labelledby="admin-invites-title">
       <header className="console-page-header">
-        <div>
-          <p className="console-page-eyebrow">ADMIN_INVITATIONS</p>
+        <div className="console-page-header-copy">
           <h1 id="admin-invites-title">邀请码管理</h1>
           <p>当前注册采用邀请制。签发受控邀请码并一键复制注册链接发送给新成员。</p>
         </div>
@@ -263,7 +278,7 @@ export function AdminInvitationsManager() {
             disabled={refreshing || loading}
             onClick={() => void loadInvitations(true)}
             size="sm"
-            variant="secondary"
+            variant="ghost"
           >
             <RefreshCw className={refreshing ? "spin" : undefined} size={14} />
             刷新
@@ -285,10 +300,17 @@ export function AdminInvitationsManager() {
       ) : filteredInvitations.length === 0 ? (
         <ConsoleEmptyState
           action={
-            <ConsoleButton onClick={openCreateDialog} variant="primary">
-              <Plus size={14} />
-              签发第一枚邀请码
-            </ConsoleButton>
+            <div className="console-row-actions">
+              {statusFilter !== "all" ? (
+                <ConsoleButton onClick={() => setStatusFilter("all")} size="sm" variant="secondary">
+                  查看全部
+                </ConsoleButton>
+              ) : null}
+              <ConsoleButton onClick={openCreateDialog} size="sm" variant="primary">
+                <Plus size={14} />
+                签发邀请码
+              </ConsoleButton>
+            </div>
           }
           description="暂无符合条件的邀请码记录。"
           icon={<Ticket size={22} />}
@@ -331,9 +353,9 @@ export function AdminInvitationsManager() {
                     <td>
                       <ConsoleBadge tone={state.tone}>{state.label}</ConsoleBadge>
                     </td>
-                    <td>{formatDateTime(item.expiresAt)}</td>
+                    <td className="console-nowrap">{formatDateTime(item.expiresAt)}</td>
                     <td>{item.note || "—"}</td>
-                    <td>
+                    <td className="console-nowrap">
                       <ConsoleButton
                         disabled={state.key !== "active"}
                         onClick={() => setRevokeTarget(item)}
@@ -396,7 +418,7 @@ export function AdminInvitationsManager() {
           <div className="console-form-stack">
             <div className="console-copy-box">
               <div className="console-copy-box-head">
-                <span>INVITE_CODE</span>
+                <span>邀请码</span>
                 <ConsoleButton
                   onClick={() => void copyText(createdResult.inviteCode, "code")}
                   size="sm"
@@ -410,7 +432,7 @@ export function AdminInvitationsManager() {
             </div>
             <div className="console-copy-box">
               <div className="console-copy-box-head">
-                <span>REGISTER_URL</span>
+                <span>注册链接</span>
                 <ConsoleButton
                   onClick={() => void copyText(createdResult.registerUrl, "url")}
                   size="sm"

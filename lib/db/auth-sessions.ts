@@ -261,3 +261,104 @@ export async function revokeOAuthSessionByRefreshToken(input: {
   });
   return true;
 }
+
+export type ActiveAuthSessionItem = {
+  id: string;
+  familyId: string;
+  clientType: string;
+  clientId: string;
+  deviceName: string | null;
+  lastUsedAt: string;
+  expiresAt: string;
+  createdAt: string;
+  isCurrent: boolean;
+};
+
+export async function listUserActiveAuthSessions(
+  userId: string,
+  currentSessionId?: string,
+): Promise<ActiveAuthSessionItem[]> {
+  if (!isUuid(userId)) {
+    return [];
+  }
+
+  const now = new Date();
+  const rows = await prisma.authSession.findMany({
+    where: {
+      userId,
+      revokedAt: null,
+      expiresAt: { gt: now },
+    },
+    orderBy: [{ lastUsedAt: "desc" }],
+    take: 100,
+  });
+
+  return rows.map((row) => ({
+    id: row.id,
+    familyId: row.familyId,
+    clientType: row.clientType,
+    clientId: row.clientId,
+    deviceName: row.deviceName,
+    lastUsedAt: row.lastUsedAt.toISOString(),
+    expiresAt: row.expiresAt.toISOString(),
+    createdAt: row.createdAt.toISOString(),
+    isCurrent: currentSessionId === row.id,
+  }));
+}
+
+export async function revokeUserAuthSessionFamily(
+  userId: string,
+  sessionId: string,
+): Promise<{ revokedCount: number; familyId: string }> {
+  if (!isUuid(userId) || !isUuid(sessionId)) {
+    throw new AppError(400, "INVALID_SESSION_ID", "无效的会话 ID");
+  }
+
+  const target = await prisma.authSession.findFirst({
+    where: { id: sessionId, userId },
+    select: { id: true, familyId: true },
+  });
+
+  if (!target) {
+    throw new AppError(404, "SESSION_NOT_FOUND", "会话不存在或无权操作");
+  }
+
+  const result = await prisma.authSession.updateMany({
+    where: {
+      userId,
+      familyId: target.familyId,
+      revokedAt: null,
+    },
+    data: { revokedAt: new Date() },
+  });
+
+  return {
+    revokedCount: result.count,
+    familyId: target.familyId,
+  };
+}
+
+export async function revokeOtherUserAuthSessions(
+  userId: string,
+  keepSessionId: string,
+): Promise<{ revokedCount: number }> {
+  if (!isUuid(userId) || !isUuid(keepSessionId)) {
+    throw new AppError(400, "INVALID_SESSION_ID", "无效的会话 ID");
+  }
+
+  const current = await prisma.authSession.findFirst({
+    where: { id: keepSessionId, userId },
+    select: { id: true, familyId: true },
+  });
+
+  const result = await prisma.authSession.updateMany({
+    where: {
+      userId,
+      revokedAt: null,
+      ...(current ? { familyId: { not: current.familyId } } : { id: { not: keepSessionId } }),
+    },
+    data: { revokedAt: new Date() },
+  });
+
+  return { revokedCount: result.count };
+}

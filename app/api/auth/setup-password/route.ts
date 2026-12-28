@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 
 import { hashPassword } from "@/lib/auth/password";
 import { enforceRateLimit, getClientIp } from "@/lib/auth/rate-limit";
+import { parseJsonBody } from "@/lib/auth/request-auth";
 import { SetupPasswordSchema } from "@/lib/auth/schemas";
 import { setSessionCookie } from "@/lib/auth/session";
 import { consumePasswordSetupToken, toSafeRollUser } from "@/lib/db/roll-users";
@@ -20,7 +21,7 @@ export async function POST(request: NextRequest) {
       message: "操作过于频繁，请稍后再试",
     });
 
-    const body = SetupPasswordSchema.parse(await request.json());
+    const body = SetupPasswordSchema.parse(await parseJsonBody(request));
     const passwordHash = await hashPassword(body.password);
     const user = await consumePasswordSetupToken({
       rawToken: body.token,
@@ -31,7 +32,7 @@ export async function POST(request: NextRequest) {
 
     await setSessionCookie(user.id, request.headers.get("user-agent")?.slice(0, 120));
 
-    return jsonOk({ user: toSafeRollUser(user) });
+    return jsonOk({ user: toSafeRollUser(user) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return handleRouteError(error);
   }

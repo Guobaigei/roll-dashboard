@@ -5,13 +5,15 @@ export type ConsoleTone = "neutral" | "accent" | "success" | "warning" | "danger
 
 export function ConsoleBadge({
   tone = "neutral",
+  title,
   children,
 }: {
   tone?: ConsoleTone;
+  title?: string;
   children: ReactNode;
 }) {
   return (
-    <span className="console-badge" data-tone={tone}>
+    <span className="console-badge" data-tone={tone} title={title}>
       {children}
     </span>
   );

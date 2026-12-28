@@ -65,6 +65,7 @@ export function ConsoleDialog({
             className="console-btn"
             data-size="icon"
             data-variant="ghost"
+            disabled={!dismissible}
           >
             <X size={16} />
           </DialogClose>

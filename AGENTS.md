@@ -1,14 +1,14 @@
 # Project Rules
 
-- 前端页面和客户端组件只能请求当前项目封装的 BFF 接口，例如 `/api/operator/*`；不得在浏览器端直接请求 Reply Authority 或其他上游服务。
-- 上游 Reply Authority 调用必须集中在服务端封装中，例如 `lib/reply-authority/*` 和 `app/api/operator/*`，并统一处理鉴权、错误映射和响应格式。
-- 后台页面初始加载如需租户、客户端令牌或租户详情数据，应通过 `/api/operator/*` 获取；开发模式下要对初始化请求做去重，避免 React dev effect 造成同一接口重复调用。
+- 前端页面和客户端组件只能请求当前项目封装的 BFF 接口（例如 `/api/console/*`、`/api/admin/*`、`/api/companion/*`）；不得在浏览器端直接请求 Reply Authority 或其他上游服务。
+- 上游 Reply Authority 调用必须集中在服务端封装中（例如 `lib/reply-authority/*`、`lib/console/*` 与 `app/api/console/tenants/*`），并统一处理动态 Ed25519 短票签发、鉴权、错误映射和响应格式。
+- 后台控制台统一使用 `/console` 路由，交互原语统一通过 `components/console/ui/*`（基于 `@ui-sdk/react` 与 `@ui-sdk/core` 封装）引入；开发模式下要对初始化请求做去重，避免 React dev effect 造成同一接口重复调用。使用 `@ui-sdk/react` 前先阅读 `node_modules/@ui-sdk/react/docs/llms.txt` 与对应组件文档。
 - 本项目验收不需要截图，优先用 DOM 状态、接口返回、布局溢出指标和命令输出来验证。
 
 ## Project Shape
 
-- `app/` 只放 Next App Router 页面、布局和 API route。业务页面按路由分组，例如 `app/operator/*`；BFF API 按资源分组，例如 `app/api/operator/tenants/*`。
-- `components/` 只放 React 组件，组件文件使用 PascalCase。业务组件按场景分目录，例如 `components/auth/*`、`components/operator/*`；通用视觉组件放 `components/ui/*`。
+- `app/` 只放 Next App Router 页面、布局和 API route。控制台业务页面位于 `app/console/*`（旧 `/operator/*` 仅保留重定向），BFF API 按资源分组于 `app/api/console/*`、`app/api/admin/*`、`app/api/companion/*`。
+- `components/` 只放 React 组件，组件文件使用 PascalCase。控制台业务组件放 `components/console/*` 与 `components/console/admin/*`，`@ui-sdk/react` 适配原语统一收口在 `components/console/ui/*`。
 - `hooks/` 放可复用 React hook，文件名使用 kebab-case，导出函数仍使用 `useXxx`。
 - `lib/` 放非组件逻辑，按能力分目录，例如 `lib/auth/*`、`lib/db/*`、`lib/http/*`、`lib/operator/*`、`lib/reply-authority/*`。
 - `docs/` 放长文档和外部 API 参考。根目录只保留项目入口文档和配置文件。

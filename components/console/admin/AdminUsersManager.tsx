@@ -15,7 +15,7 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
@@ -40,31 +40,37 @@ import type {
   AdminUserDetail,
   AdminUserSummary,
 } from "@/lib/console/admin-types";
+import { formatScopeLabel } from "@/lib/format/console-labels";
 import { formatDateTime } from "@/lib/format/date-time";
+import { createJsonLoader } from "@/lib/http/create-json-loader";
 import { readApiError } from "@/lib/http/read-api-error";
+
+const fetchAdminUsersOnce = createJsonLoader<{ users: AdminUserSummary[] }>("加载用户列表失败");
+const fetchAdminUserDetailOnce = createJsonLoader<AdminUserDetail>("读取用户详情失败");
 
 const ROLE_FILTER_OPTIONS = [
   { value: "all", label: "全部角色" },
-  { value: "admin", label: "管理员 (admin)" },
-  { value: "operator", label: "运营 (operator)" },
-  { value: "user", label: "成员 (user)" },
+  { value: "admin", label: "管理员" },
+  { value: "operator", label: "运营" },
+  { value: "user", label: "成员" },
 ] as const;
 
 const STATUS_FILTER_OPTIONS = [
   { value: "all", label: "全部状态" },
   { value: "active", label: "活跃" },
+  { value: "pending_setup", label: "待设密激活" },
   { value: "disabled", label: "已禁用" },
 ] as const;
 
 const EDIT_ROLE_OPTIONS = [
-  { value: "user", label: "成员 (user)" },
-  { value: "operator", label: "运营 (operator)" },
-  { value: "admin", label: "管理员 (admin)" },
+  { value: "user", label: "成员" },
+  { value: "operator", label: "运营" },
+  { value: "admin", label: "管理员" },
 ] as const;
 
 const EDIT_STATUS_OPTIONS = [
-  { value: "active", label: "活跃 (active)" },
-  { value: "disabled", label: "已禁用 (disabled)" },
+  { value: "active", label: "活跃" },
+  { value: "disabled", label: "已禁用" },
 ] as const;
 
 function roleBadge(role: RollUserRole): { label: string; tone: ConsoleTone } {
@@ -73,11 +79,25 @@ function roleBadge(role: RollUserRole): { label: string; tone: ConsoleTone } {
   return { label: "成员", tone: "neutral" };
 }
 
+function deviceStatusBadge(status: string): { label: string; tone: ConsoleTone } {
+  if (status === "paired") return { label: "已配对", tone: "success" };
+  if (status === "pending") return { label: "待兑换", tone: "warning" };
+  if (status === "revoked") return { label: "已解除", tone: "danger" };
+  if (status === "expired") return { label: "已过期", tone: "neutral" };
+  return { label: status, tone: "neutral" };
+}
+
 function userPrimaryContact(user: AdminUserSummary) {
   return user.phone ?? user.email ?? user.id.slice(0, 8);
 }
 
-export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }) {
+export function AdminUsersManager({
+  currentAdminId,
+  initialStatusFilter = "all",
+}: {
+  currentAdminId: string;
+  initialStatusFilter?: string;
+}) {
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -85,7 +105,7 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
 
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState(initialStatusFilter);
 
   const [detailUserId, setDetailUserId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AdminUserDetail | null>(null);
@@ -103,23 +123,34 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
   const [setupResult, setSetupResult] = useState<AdminPasswordSetupLinkResult | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
+  const mountedRef = useRef(true);
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadUsers = useCallback(async (isRefresh = false) => {
+    const seq = ++reqSeqRef.current;
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setError(null);
 
     try {
-      const response = await fetch("/api/admin/users", { cache: "no-store" });
-      if (!response.ok) {
-        throw new Error(await readApiError(response));
-      }
-      const body = (await response.json()) as { users: AdminUserSummary[] };
+      const body = await fetchAdminUsersOnce("/api/admin/users");
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setUsers(body.users);
     } catch (loadError) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return;
       setError(loadError instanceof Error ? loadError.message : "加载用户列表失败");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (mountedRef.current && seq === reqSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -139,13 +170,7 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
     setDetailLoading(true);
     setDetailError(null);
 
-    fetch(`/api/admin/users/${encodeURIComponent(detailUserId)}`, { cache: "no-store" })
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error(await readApiError(response));
-        }
-        return (await response.json()) as AdminUserDetail;
-      })
+    fetchAdminUserDetailOnce(`/api/admin/users/${encodeURIComponent(detailUserId)}`)
       .then((body) => {
         if (!cancelled) setDetail(body);
       })
@@ -167,7 +192,11 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
     const q = query.trim().toLowerCase();
     return users.filter((user) => {
       if (roleFilter !== "all" && user.role !== roleFilter) return false;
-      if (statusFilter !== "all" && user.status !== statusFilter) return false;
+      if (statusFilter === "pending_setup") {
+        if (user.status !== "active" || user.hasPassword) return false;
+      } else if (statusFilter !== "all" && user.status !== statusFilter) {
+        return false;
+      }
       if (!q) return true;
       return [
         user.displayName,
@@ -181,6 +210,15 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
         .includes(q);
     });
   }, [users, query, roleFilter, statusFilter]);
+
+  const hasActiveFilters =
+    query.trim().length > 0 || roleFilter !== "all" || statusFilter !== "all";
+
+  function resetFilters() {
+    setQuery("");
+    setRoleFilter("all");
+    setStatusFilter("all");
+  }
 
   const metrics = useMemo(() => {
     let active = 0;
@@ -289,10 +327,9 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
   return (
     <section className="console-page" aria-labelledby="admin-users-title">
       <header className="console-page-header">
-        <div>
-          <p className="console-page-eyebrow">ADMIN_USERS</p>
+        <div className="console-page-header-copy">
           <h1 id="admin-users-title">用户管理</h1>
-          <p>管理 Roll 统一账号的角色、启停状态，支持一键签发迁移激活 / 重置密码链接。</p>
+          <p>管理 Roll 统一账号的角色、启停状态，支持一键签发迁移激活或重置密码链接。</p>
         </div>
         <div className="console-metrics">
           <div className="console-metric-card">
@@ -303,10 +340,18 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
             <strong>{metrics.active}</strong>
             <span>活跃</span>
           </div>
-          <div className="console-metric-card">
+          <button
+            className="console-metric-card console-metric-card-btn"
+            data-active={statusFilter === "pending_setup" ? "true" : "false"}
+            onClick={() =>
+              setStatusFilter((current) => (current === "pending_setup" ? "all" : "pending_setup"))
+            }
+            title="点击筛选待设密激活账号"
+            type="button"
+          >
             <strong>{metrics.pendingActivation}</strong>
             <span>待设密</span>
-          </div>
+          </button>
           <div className="console-metric-card">
             <strong>{metrics.admins}</strong>
             <span>管理员</span>
@@ -347,7 +392,7 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
           disabled={refreshing || loading}
           onClick={() => void loadUsers(true)}
           size="sm"
-          variant="secondary"
+          variant="ghost"
         >
           <RefreshCw className={refreshing ? "spin" : undefined} size={14} />
           刷新
@@ -363,7 +408,14 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
         </div>
       ) : filteredUsers.length === 0 ? (
         <ConsoleEmptyState
-          description="没有匹配当前筛选条件的账号，请清空搜索词或调整筛选选项。"
+          action={
+            hasActiveFilters ? (
+              <ConsoleButton onClick={resetFilters} size="sm" variant="secondary">
+                重置筛选
+              </ConsoleButton>
+            ) : undefined
+          }
+          description="没有匹配当前筛选条件的账号，可一键重置条件查看全部用户。"
           icon={<Users size={22} />}
           title="未找到匹配用户"
         />
@@ -423,8 +475,8 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
                         <ConsoleBadge tone="neutral">{user.activeDeviceCount} 设备</ConsoleBadge>
                       </div>
                     </td>
-                    <td>{formatDateTime(user.createdAt)}</td>
-                    <td>
+                    <td className="console-nowrap">{formatDateTime(user.createdAt)}</td>
+                    <td className="console-nowrap">
                       <div className="console-row-actions">
                         <ConsoleButton
                           onClick={() => setDetailUserId(user.id)}
@@ -445,7 +497,7 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
                                 ? "签发一次性重置密码链接"
                                 : "签发一次性迁移设密激活链接"
                           }
-                          variant="secondary"
+                          variant="ghost"
                         >
                           <Link2 size={14} />
                           {user.hasPassword ? "重置链接" : "设密链接"}
@@ -457,7 +509,7 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
                           title={
                             isSelf ? "不能修改当前登录管理员自身的角色或状态" : "编辑角色与状态"
                           }
-                          variant="secondary"
+                          variant="ghost"
                         >
                           <UserCog size={14} />
                           管理
@@ -475,7 +527,7 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
       {/* User Detail Drawer */}
       <ConsoleDrawer
         description={detail ? `${userPrimaryContact(detail.user)} · ${detail.user.id}` : undefined}
-        headerExtra={<p className="console-page-eyebrow">USER_DETAIL</p>}
+        headerExtra={<p className="console-page-eyebrow">账号详情</p>}
         onOpenChange={(open) => {
           if (!open) setDetailUserId(null);
         }}
@@ -562,8 +614,8 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
                   <ConsoleSeparator />
                   <div className="console-scope-chips">
                     {detail.effectiveGrant.scopes.map((scope) => (
-                      <ConsoleBadge key={scope} tone="info">
-                        {scope}
+                      <ConsoleBadge key={scope} title={scope} tone="info">
+                        {formatScopeLabel(scope)}
                       </ConsoleBadge>
                     ))}
                   </div>
@@ -608,25 +660,26 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
                 <p style={{ margin: 0, fontSize: 13, color: "var(--fg-muted)" }}>暂无绑定设备</p>
               ) : (
                 <div className="console-form-stack" style={{ gap: 8 }}>
-                  {detail.devices.map((device) => (
-                    <div
-                      key={device.id}
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        fontSize: 12,
-                      }}
-                    >
-                      <span>
-                        <strong>{device.deviceName || device.workspaceId.slice(0, 8)}</strong>{" "}
-                        <span style={{ color: "var(--fg-muted)" }}>{device.platform ?? ""}</span>
-                      </span>
-                      <ConsoleBadge tone={device.status === "enrolled" ? "success" : "neutral"}>
-                        {device.status}
-                      </ConsoleBadge>
-                    </div>
-                  ))}
+                  {detail.devices.map((device) => {
+                    const badge = deviceStatusBadge(device.status);
+                    return (
+                      <div
+                        key={device.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          fontSize: 12,
+                        }}
+                      >
+                        <span>
+                          <strong>{device.deviceName || device.workspaceId.slice(0, 8)}</strong>{" "}
+                          <span style={{ color: "var(--fg-muted)" }}>{device.platform ?? ""}</span>
+                        </span>
+                        <ConsoleBadge tone={badge.tone}>{badge.label}</ConsoleBadge>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -639,6 +692,7 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
         description={
           editTarget ? `${editTarget.displayName} (${userPrimaryContact(editTarget)})` : undefined
         }
+        dismissible={!editSaving}
         footer={
           <>
             <ConsoleButton
@@ -745,7 +799,7 @@ export function AdminUsersManager({ currentAdminId }: { currentAdminId: string }
             <div className="console-copy-box-head">
               <span>
                 <KeyRound size={12} style={{ verticalAlign: "-1px", marginRight: 5 }} />
-                ONE_TIME_SETUP_URL
+                一次性设密链接
               </span>
               <ConsoleBadge tone="warning">一次性有效</ConsoleBadge>
             </div>
