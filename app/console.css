@@ -57,10 +57,6 @@
   min-width: 0;
 }
 
-.console-mobile-menu-btn {
-  display: none;
-}
-
 .console-brand {
   display: inline-flex;
   align-items: center;
@@ -1265,6 +1261,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
   padding: 12px;
   border: 1px solid var(--console-border-strong);
   border-radius: 8px;
@@ -1293,6 +1290,8 @@
   font-family: var(--font-code);
   font-size: 12px;
   line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-all;
 }
 
@@ -1364,6 +1363,11 @@
 
 /* ---------- Responsive ---------- */
 
+.console-btn.console-mobile-menu-btn,
+[data-slot="button"].console-btn.console-mobile-menu-btn {
+  display: none;
+}
+
 @media (max-width: 960px) {
   .console-form-grid,
   .console-scope-grid,
@@ -1378,7 +1382,8 @@
     display: none;
   }
 
-  .console-mobile-menu-btn {
+  .console-btn.console-mobile-menu-btn,
+  [data-slot="button"].console-btn.console-mobile-menu-btn {
     display: inline-flex;
   }
 
