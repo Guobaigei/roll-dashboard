@@ -51,6 +51,12 @@ const ADMIN_NAV_ITEMS: readonly NavItem[] = [
     icon: ShieldCheck,
     isActive: (pathname) => pathname.startsWith("/console/admin/grants"),
   },
+  {
+    href: "/console/admin/devices",
+    label: "设备排查",
+    icon: Laptop,
+    isActive: (pathname) => pathname.startsWith("/console/admin/devices"),
+  },
 ];
 
 export function ConsoleSideNav({

@@ -1,5 +1,5 @@
-import { DeviceManager } from "@/components/operator/DeviceManager";
+import { ConsoleDeviceManager } from "@/components/console/ConsoleDeviceManager";
 
 export default function ConsoleDevicesPage() {
-  return <DeviceManager />;
+  return <ConsoleDeviceManager />;
 }

@@ -1,28 +1,27 @@
 # Roll Dashboard
 
-Roll 官网与运营后台单体项目，使用 Next.js App Router。首页公开展示 Roll Agent
-能力，登录/注册后进入 `/operator` 后台入口。
+Roll 官网与统一控制台单体项目，使用 Next.js App Router。首页公开展示 Roll Agent
+能力，登录/受邀注册后进入 `/console` 控制台（旧 `/operator/*` 路径保留自动重定向）。
 
-当前后台能力：
+当前控制台能力：
 
-- 自建手机号/密码登录注册
-- 多客户端令牌加密保存
-- 查看每枚客户端令牌的状态、Client ID、授权租户和权限
-- 按客户端令牌和租户分别展示授权记录，同一租户的多个入口各自使用所选令牌的权限
-- 账号中的 Boss 用户名用于个人资料。管理租户无需匹配招聘者绑定
-- 查看并编辑租户安全配置字段：显示名、Boss 绑定、品牌别名、城市、默认品牌
+- Roll 统一账号体系（手机号/邮箱登录、邀请制注册、迁移账号一次性设密激活、OAuth2 PKCE + Ed25519 JWKS）
+- 我的租户（`/console/tenants`）：基于 `UserReplyAuthorityGrant` 进程内签发最小权限 Ed25519 短票，管理租户配置、品牌同步历史与回复策略
+- 我的设备（`/console/devices`）：Companion Relay 终端一键绑定、一次性配对码、在线状态与远程吊销
+- 账号与安全（`/console/account`）：个人资料编辑、验证旧密码的安全改密、Web / Roll CLI / Roll Desktop 活跃会话管理与踢下线
+- 平台管理（`/console/admin/*`，仅 `admin`）：用户治理与一键签发一次性设密/重置链接、邀请码管理、Reply Authority 租户授权管理（支持上游全量租户目录多选）、全局 Companion 设备排查
 
 ## 项目结构
 
 ```text
-app/          Next App Router 页面、布局和 BFF API route
-components/   React 组件，按 auth/operator/ui 等场景分组
+app/          Next App Router 页面（/console/*、/console/admin/*）和 BFF API route
+components/   React 组件（components/console/ui/* 收口 @ui-sdk/react 原语封装）
 hooks/        可复用 React hook
-lib/          服务端封装、数据库、鉴权、HTTP 和业务逻辑
+lib/          服务端封装、数据库、鉴权、HTTP、Console 与 Relay 业务逻辑
 data/         首页静态展示数据
 docs/         长文档和上游 API 参考
 prisma/       Prisma schema 和 migrations
-scripts/      构建前资源准备脚本
+scripts/      构建前资源准备与运维脚本
 ```
 
 详细协作规则和命名约定见 `AGENTS.md`。Reply Authority API 参考见
@@ -38,7 +37,7 @@ pnpm build
 pnpm lint
 pnpm typecheck
 pnpm check
-node --test tests/operator-access.test.mjs
+node --test tests/*.test.mjs lib/auth/*.test.mjs lib/relay/*.test.mjs
 ```
 
 ## 环境变量
@@ -49,8 +48,11 @@ node --test tests/operator-access.test.mjs
 DATABASE_URL=
 DIRECT_URL=
 AUTH_SESSION_SECRET=
-TOKEN_ENCRYPTION_KEY=
+AUTH_ISSUER=
+AUTH_JWT_KEY_ID=
+AUTH_JWT_PRIVATE_KEY_PEM=
 REPLY_AUTHORITY_BASE_URL=
+REPLY_AUTHORITY_ADMIN_TOKEN= # 可选：用于管理后台拉取全量租户目录
 ```
 
 认证使用 `DATABASE_URL`、`DIRECT_URL`、`AUTH_SESSION_SECRET`。客户端令牌与租户配置功能使用

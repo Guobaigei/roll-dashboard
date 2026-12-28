@@ -1,7 +1,5 @@
 import { z } from "zod";
 
-import { OptionalEmailSchema, OptionalPhoneSchema } from "@/lib/auth/schemas";
-
 const optionalTrimmed = z
   .string()
   .trim()
@@ -26,20 +24,6 @@ const RecruiterBindingSchema = z
     platform: z.literal("zhipin").default("zhipin"),
     username: z.string().trim().min(1, "请输入 Boss 的用户名"),
     accountId: optionalTrimmed,
-  })
-  .strict();
-
-export const UpdateOperatorAccountSchema = z
-  .object({
-    displayName: optionalTrimmed,
-    phone: OptionalPhoneSchema,
-    email: OptionalEmailSchema,
-    bossPlatform: z.literal("zhipin").default("zhipin"),
-    bossUsername: optionalTrimmed,
-    password: z.preprocess(
-      (value) => (value === "" ? undefined : value),
-      z.string().min(8, "密码至少需要 8 位").max(128, "密码不能超过 128 位").optional(),
-    ),
   })
   .strict();
 

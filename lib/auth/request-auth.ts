@@ -4,11 +4,13 @@ import type { NextRequest } from "next/server";
 
 import { extractBearerToken, requireBearerUser, requireCurrentUser } from "@/lib/auth/current-user";
 import { getAuthIssuer } from "@/lib/auth/jwt";
+import { getSessionFromCookies } from "@/lib/auth/session";
 import type { RollUserAccount } from "@/lib/db/types";
 import { AppError, ForbiddenError, UnauthorizedError } from "@/lib/http/errors";
 
 export type RequestAuthContext = {
   user: RollUserAccount;
+  sessionId: string;
   authMethod: "bearer" | "cookie";
 };
 
@@ -51,16 +53,20 @@ export async function authenticateRequest(
     if (!extractBearerToken(request)) {
       throw new UnauthorizedError("访问令牌格式无效");
     }
-    const { user } = await requireBearerUser(request);
-    return { user, authMethod: "bearer" };
+    const { user, token } = await requireBearerUser(request);
+    return { user, sessionId: token.sessionId, authMethod: "bearer" };
   }
 
   if (options.requireSameOriginForCookie) {
     assertSameOriginRequest(request);
   }
 
+  const session = await getSessionFromCookies();
+  if (!session) {
+    throw new UnauthorizedError();
+  }
   const user = await requireCurrentUser();
-  return { user, authMethod: "cookie" };
+  return { user, sessionId: session.sessionId, authMethod: "cookie" };
 }
 
 export async function parseJsonBody(request: NextRequest): Promise<unknown> {
