@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  AlertTriangle,
   ArrowUpRight,
   BellRing,
   Check,
@@ -177,6 +176,11 @@ export function AdminAccessRequestsPanel({
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  const closeIssueDialog = useCallback(() => {
+    setIssueTarget(null);
+    setIssuedResult(null);
   }, []);
 
   const openIssueDialog = useCallback((item: AdminAccessRequestItem) => {
@@ -632,20 +636,16 @@ export function AdminAccessRequestsPanel({
         dismissible={!issuing}
         footer={
           issuedResult ? (
-            <ConsoleButton onClick={() => setIssueTarget(null)} variant="primary">
+            <ConsoleButton onClick={closeIssueDialog} variant="primary">
               完成
             </ConsoleButton>
           ) : activeInvitationOnTarget ? (
-            <ConsoleButton onClick={() => setIssueTarget(null)} variant="secondary">
+            <ConsoleButton onClick={closeIssueDialog} variant="secondary">
               关闭
             </ConsoleButton>
           ) : (
             <>
-              <ConsoleButton
-                disabled={issuing}
-                onClick={() => setIssueTarget(null)}
-                variant="secondary"
-              >
+              <ConsoleButton disabled={issuing} onClick={closeIssueDialog} variant="secondary">
                 取消
               </ConsoleButton>
               <ConsoleButton
@@ -662,8 +662,7 @@ export function AdminAccessRequestsPanel({
         }
         onOpenChange={(open) => {
           if (!open && !issuing) {
-            setIssueTarget(null);
-            setIssuedResult(null);
+            closeIssueDialog();
           }
         }}
         open={issueTarget !== null}
@@ -780,7 +779,6 @@ export function AdminAccessRequestsPanel({
                   }}
                 >
                   <span>
-                    <AlertTriangle size={14} style={{ verticalAlign: "-2px", marginRight: 6 }} />
                     该手机号已在 Roll 注册（账号：
                     <strong>{issueTarget.existingUser.displayName}</strong>
                     ，状态：{issueTarget.existingUser.status === "active" ? "活跃" : "已禁用"}

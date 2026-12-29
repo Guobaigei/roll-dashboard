@@ -12,7 +12,7 @@ import {
   DialogTrigger,
 } from "@ui-sdk/react/dialog";
 import { X } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 
 export {
   createDialogController,
@@ -45,6 +45,14 @@ export function ConsoleDialog({
   footer?: ReactNode;
   children: ReactNode;
 }) {
+  // Keep the last open snapshot rendered during `@ui-sdk` exit animations so
+  // callers clearing target state on close do not flash an empty fallback dialog.
+  const snapshotRef = useRef({ title, description, size, footer, children });
+  if (open) {
+    snapshotRef.current = { title, description, size, footer, children };
+  }
+  const view = open ? { title, description, size, footer, children } : snapshotRef.current;
+
   return (
     <Dialog
       dismissible={dismissible}
@@ -52,12 +60,14 @@ export function ConsoleDialog({
       open={open}
     >
       <DialogBackdrop className="console-overlay-backdrop" />
-      <DialogContent className="console-dialog-content" data-size={size}>
+      <DialogContent className="console-dialog-content" data-size={view.size}>
         <div className="console-dialog-header">
           <div>
-            <DialogTitle className="console-dialog-title">{title}</DialogTitle>
-            {description ? (
-              <DialogDescription className="console-dialog-desc">{description}</DialogDescription>
+            <DialogTitle className="console-dialog-title">{view.title}</DialogTitle>
+            {view.description ? (
+              <DialogDescription className="console-dialog-desc">
+                {view.description}
+              </DialogDescription>
             ) : null}
           </div>
           <DialogClose
@@ -70,8 +80,8 @@ export function ConsoleDialog({
             <X size={16} />
           </DialogClose>
         </div>
-        <div>{children}</div>
-        {footer ? <div className="console-dialog-footer">{footer}</div> : null}
+        <div>{view.children}</div>
+        {view.footer ? <div className="console-dialog-footer">{view.footer}</div> : null}
       </DialogContent>
     </Dialog>
   );
