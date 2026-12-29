@@ -11,7 +11,7 @@ import {
   createAlertDialogController,
 } from "@ui-sdk/react/alert-dialog";
 import { Loader2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 
 export {
   AlertDialog,
@@ -47,6 +47,21 @@ export function ConfirmDialog({
   onConfirm: () => void | Promise<void>;
   children?: ReactNode;
 }) {
+  const snapshotRef = useRef({
+    title,
+    description,
+    confirmLabel,
+    cancelLabel,
+    tone,
+    children,
+  });
+  if (open) {
+    snapshotRef.current = { title, description, confirmLabel, cancelLabel, tone, children };
+  }
+  const view = open
+    ? { title, description, confirmLabel, cancelLabel, tone, children }
+    : snapshotRef.current;
+
   return (
     <AlertDialog
       dismissible={!pending}
@@ -56,21 +71,21 @@ export function ConfirmDialog({
       <AlertDialogBackdrop className="console-overlay-backdrop" />
       <AlertDialogContent className="console-dialog-content">
         <div>
-          <AlertDialogTitle className="console-dialog-title">{title}</AlertDialogTitle>
-          {description ? (
+          <AlertDialogTitle className="console-dialog-title">{view.title}</AlertDialogTitle>
+          {view.description ? (
             <AlertDialogDescription className="console-dialog-desc">
-              {description}
+              {view.description}
             </AlertDialogDescription>
           ) : null}
         </div>
-        {children}
+        {view.children}
         <div className="console-dialog-footer">
           <AlertDialogClose className="console-btn" data-variant="secondary" disabled={pending}>
-            {cancelLabel}
+            {view.cancelLabel}
           </AlertDialogClose>
           <button
             className="console-btn"
-            data-variant={tone}
+            data-variant={view.tone}
             disabled={pending}
             onClick={() => {
               void onConfirm();
@@ -78,7 +93,7 @@ export function ConfirmDialog({
             type="button"
           >
             {pending ? <Loader2 className="spin" size={15} /> : null}
-            {confirmLabel}
+            {view.confirmLabel}
           </button>
         </div>
       </AlertDialogContent>

@@ -1418,6 +1418,16 @@ html:has(.console-root[data-console-theme="dark"]) {
   background: var(--console-overlay);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+  transition: opacity 0.16s ease;
+}
+
+.console-overlay-backdrop:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+
+.console-overlay-backdrop[data-ending-style] {
+  transition-duration: 0.12s;
+  pointer-events: none;
 }
 
 .console-dialog-content {
@@ -1440,6 +1450,19 @@ html:has(.console-root[data-console-theme="dark"]) {
   box-shadow: var(--console-shadow);
   color: var(--fg);
   outline: none;
+  transition:
+    opacity 0.16s ease,
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.console-dialog-content:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  transform: translateY(8px) scale(0.985);
+}
+
+.console-dialog-content[data-ending-style] {
+  transition-duration: 0.12s;
+  pointer-events: none;
 }
 
 .console-dialog-content[data-size="lg"] {
@@ -1518,6 +1541,37 @@ html:has(.console-root[data-console-theme="dark"]) {
   box-shadow: var(--console-shadow);
   color: var(--fg);
   outline: none;
+  transition:
+    opacity 0.18s ease,
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.console-drawer-content[data-side="right"]:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  transform: translateX(24px);
+}
+
+.console-drawer-content[data-side="left"]:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  transform: translateX(-24px);
+}
+
+.console-drawer-content[data-ending-style] {
+  transition-duration: 0.14s;
+  pointer-events: none;
+}
+
+:is(.console-dialog-content, .console-drawer-content)[data-ending-style]
+  :is(.console-btn, .console-input, .console-textarea, .console-select-trigger, button, a) {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console-overlay-backdrop,
+  .console-dialog-content,
+  .console-drawer-content {
+    transition: none;
+  }
 }
 
 .console-drawer-content[data-size="sm"] {

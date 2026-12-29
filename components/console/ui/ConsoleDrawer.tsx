@@ -12,7 +12,7 @@ import {
   DrawerTrigger,
 } from "@ui-sdk/react/drawer";
 import { X } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 
 export {
   createDrawerController,
@@ -44,16 +44,26 @@ export function ConsoleDrawer({
   headerExtra?: ReactNode;
   children: ReactNode;
 }) {
+  const snapshotRef = useRef({ side, size, title, description, headerExtra, children });
+  if (open) {
+    snapshotRef.current = { side, size, title, description, headerExtra, children };
+  }
+  const view = open
+    ? { side, size, title, description, headerExtra, children }
+    : snapshotRef.current;
+
   return (
-    <Drawer onOpenChange={(nextOpen) => onOpenChange(nextOpen)} open={open} side={side}>
+    <Drawer onOpenChange={(nextOpen) => onOpenChange(nextOpen)} open={open} side={view.side}>
       <DrawerBackdrop className="console-overlay-backdrop" />
-      <DrawerContent className="console-drawer-content" data-size={size}>
+      <DrawerContent className="console-drawer-content" data-size={view.size}>
         <div className="console-drawer-header">
           <div style={{ minWidth: 0, flex: 1 }}>
-            {headerExtra}
-            <DrawerTitle className="console-dialog-title">{title}</DrawerTitle>
-            {description ? (
-              <DrawerDescription className="console-dialog-desc">{description}</DrawerDescription>
+            {view.headerExtra}
+            <DrawerTitle className="console-dialog-title">{view.title}</DrawerTitle>
+            {view.description ? (
+              <DrawerDescription className="console-dialog-desc">
+                {view.description}
+              </DrawerDescription>
             ) : null}
           </div>
           <DrawerClose
@@ -65,7 +75,7 @@ export function ConsoleDrawer({
             <X size={16} />
           </DrawerClose>
         </div>
-        <div className="console-drawer-body">{children}</div>
+        <div className="console-drawer-body">{view.children}</div>
       </DrawerContent>
     </Drawer>
   );
