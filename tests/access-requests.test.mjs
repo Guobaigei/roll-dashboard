@@ -189,15 +189,21 @@ test("Feishu webhook builds signed interactive card and handles unconfigured/err
   const sent = await feishu.sendAccessRequestFeishuAlert(samplePayload);
   assert.equal(sent.ok, true);
   assert.equal(capturedBody.msg_type, "interactive");
+  assert.equal(capturedBody.card.schema, "2.0");
   assert.ok(capturedBody.timestamp);
   assert.equal(capturedBody.sign, feishu.computeFeishuWebhookSign(capturedBody.timestamp, secret));
-  // Ensure no untrusted input enters a lark_md block (prevents @all / link injection)
-  assert.equal(JSON.stringify(capturedBody.card).includes('"lark_md"'), false);
-  const fieldsBlock = capturedBody.card.elements.find((el) => Array.isArray(el.fields));
-  assert.ok(fieldsBlock);
-  assert.ok(fieldsBlock.fields.every((field) => field.text.tag === "plain_text"));
-  const actionBlock = capturedBody.card.elements.find((el) => el.tag === "action");
-  const loginUrl = new URL(actionBlock.actions[0].url);
+  // Ensure no untrusted input enters a lark_md or markdown block (prevents @all / link injection)
+  const serializedCard = JSON.stringify(capturedBody.card);
+  assert.equal(serializedCard.includes('"lark_md"'), false);
+  assert.equal(serializedCard.includes('"markdown"'), false);
+  // CN phone strips +86 for one-click copy
+  assert.equal(serializedCard.includes('"13800009999"'), true);
+  assert.ok(Array.isArray(capturedBody.card.header.text_tag_list));
+  assert.equal(capturedBody.card.header.text_tag_list[0].text.content, "待发码");
+  const buttonBlock = capturedBody.card.body.elements.find((el) => el.tag === "button");
+  assert.ok(buttonBlock);
+  assert.equal(buttonBlock.width, "fill");
+  const loginUrl = new URL(buttonBlock.behaviors[0].default_url);
   assert.equal(loginUrl.origin, "https://roll.duliday.com");
   assert.equal(loginUrl.pathname, "/login");
   assert.equal(
