@@ -172,6 +172,10 @@ test("Feishu webhook builds signed interactive card and handles unconfigured/err
     existingUserDisplayName: "已注册老客户",
   };
 
+  delete process.env.FEISHU_APP_ID;
+  delete process.env.FEISHU_APP_SECRET;
+  delete process.env.FEISHU_CHAT_ID;
+  delete process.env.FEISHU_MENTION_OPEN_IDS;
   delete process.env.FEISHU_WEBHOOK_URL;
   const skipped = await feishu.sendAccessRequestFeishuAlert(samplePayload);
   assert.equal(skipped.ok, false);
@@ -179,6 +183,8 @@ test("Feishu webhook builds signed interactive card and handles unconfigured/err
 
   process.env.FEISHU_WEBHOOK_URL = "https://open.feishu.cn/open-apis/bot/v2/hook/test";
   process.env.FEISHU_WEBHOOK_SECRET = secret;
+  // Webhook mode must ignore app-scoped mention open_ids
+  process.env.FEISHU_MENTION_OPEN_IDS = "ou_crossApp123";
 
   let capturedBody = null;
   t.mock.method(globalThis, "fetch", async (_url, init) => {
@@ -196,12 +202,14 @@ test("Feishu webhook builds signed interactive card and handles unconfigured/err
   const serializedCard = JSON.stringify(capturedBody.card);
   assert.equal(serializedCard.includes('"lark_md"'), false);
   assert.equal(serializedCard.includes('"markdown"'), false);
+  assert.equal(serializedCard.includes("ou_crossApp123"), false);
   // CN phone strips +86 for one-click copy
   assert.equal(serializedCard.includes('"13800009999"'), true);
   assert.ok(Array.isArray(capturedBody.card.header.text_tag_list));
   assert.equal(capturedBody.card.header.text_tag_list[0].text.content, "待发码");
   const buttonBlock = capturedBody.card.body.elements.find((el) => el.tag === "button");
   assert.ok(buttonBlock);
+  assert.equal(buttonBlock.type, "primary_filled");
   assert.equal(buttonBlock.width, "fill");
   const loginUrl = new URL(buttonBlock.behaviors[0].default_url);
   assert.equal(loginUrl.origin, "https://roll.duliday.com");
@@ -221,6 +229,130 @@ test("Feishu webhook builds signed interactive card and handles unconfigured/err
 
   delete process.env.FEISHU_WEBHOOK_URL;
   delete process.env.FEISHU_WEBHOOK_SECRET;
+  delete process.env.FEISHU_MENTION_OPEN_IDS;
+});
+
+test("Feishu self-built app bot sends JSON 2.0 card with validated @mentions, caches/refreshes tenant token, and rejects incomplete config", async (t) => {
+  feishu.clearFeishuTenantTokenCacheForTests();
+
+  // Strictly accept only valid `ou_...` open_ids; reject emails, employee IDs, `all`, and tags
+  assert.deepEqual(
+    feishu.parseFeishuMentionOpenIds(
+      "ou_admin001, rensiwen@duliday.com, 10086, all, <at id=all>, ou_admin002, ou_admin001",
+    ),
+    ["ou_admin001", "ou_admin002"],
+  );
+
+  const samplePayload = {
+    id: randomUUID(),
+    name: "测试客户 <at id=all></at>",
+    phone: "+8613911223344",
+    company: "[钓鱼链接](https://evil.example)",
+    wechatId: "mock_wx",
+    note: "测试需求 <at id=all></at>",
+    source: "desktop",
+    submissionCount: 1,
+    createdAt: "2026-12-29T06:00:00.000Z",
+    existingUserDisplayName: null,
+  };
+
+  try {
+    // Incomplete app config returns explicit missing-var message without leaking values
+    process.env.FEISHU_APP_ID = "cli_mock_app";
+    process.env.FEISHU_APP_SECRET = "mock-secret-never-echo";
+    delete process.env.FEISHU_CHAT_ID;
+    const incomplete = await feishu.sendAccessRequestFeishuAlert(samplePayload);
+    assert.equal(incomplete.ok, false);
+    assert.match(incomplete.error, /FEISHU_CHAT_ID/);
+    assert.equal(incomplete.error.includes("mock-secret-never-echo"), false);
+
+    // Invalid chat_id format is rejected before hitting Feishu API
+    process.env.FEISHU_CHAT_ID = "invalid_chat_id";
+    const badChat = await feishu.sendAccessRequestFeishuAlert(samplePayload);
+    assert.equal(badChat.ok, false);
+    assert.match(badChat.error, /FEISHU_CHAT_ID/);
+
+    // Complete self-built app config with mixed valid + invalid mention values
+    process.env.FEISHU_CHAT_ID = "oc_mockgroup001";
+    process.env.FEISHU_MENTION_OPEN_IDS = "ou_admin001, guoxiaoyang@duliday.com, ou_admin002, all";
+
+    let tokenCalls = 0;
+    let messageCalls = 0;
+    let expireNextToken = false;
+    let lastMessageBody = null;
+    let lastAuthHeader = null;
+
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      const targetUrl = String(url);
+      if (targetUrl.endsWith("/open-apis/auth/v3/tenant_access_token/internal")) {
+        tokenCalls += 1;
+        return Response.json({
+          code: 0,
+          msg: "ok",
+          tenant_access_token: `t-mock-token-${tokenCalls}`,
+          expire: 7200,
+        });
+      }
+      if (targetUrl.endsWith("/open-apis/im/v1/messages?receive_id_type=chat_id")) {
+        messageCalls += 1;
+        lastAuthHeader = init.headers.Authorization;
+        lastMessageBody = JSON.parse(String(init.body));
+        if (expireNextToken) {
+          expireNextToken = false;
+          return Response.json({ code: 99991663, msg: "tenant_access_token expired" });
+        }
+        return Response.json({ code: 0, msg: "success", data: { message_id: "om_mock_1" } });
+      }
+      throw new Error(`Unexpected fetch URL: ${targetUrl}`);
+    });
+
+    // First send acquires tenant token and posts serialized JSON 2.0 card with @mentions
+    const first = await feishu.sendAccessRequestFeishuAlert(samplePayload);
+    assert.equal(first.ok, true);
+    assert.equal(tokenCalls, 1);
+    assert.equal(messageCalls, 1);
+    assert.equal(lastAuthHeader, "Bearer t-mock-token-1");
+    assert.equal(lastMessageBody.receive_id, "oc_mockgroup001");
+    assert.equal(lastMessageBody.msg_type, "interactive");
+    assert.equal(typeof lastMessageBody.content, "string");
+
+    const parsedCard = JSON.parse(lastMessageBody.content);
+    assert.equal(parsedCard.schema, "2.0");
+    const markdownBlocks = parsedCard.body.elements.filter((el) => el.tag === "markdown");
+    assert.equal(markdownBlocks.length, 1);
+    assert.equal(
+      markdownBlocks[0].content,
+      '@管理员：<at id="ou_admin001"></at> <at id="ou_admin002"></at>',
+    );
+    // Non-mention blocks contain zero markdown/lark_md so untrusted user inputs cannot inject mentions or links
+    const nonMentionJson = JSON.stringify(
+      parsedCard.body.elements.filter((el) => el.tag !== "markdown"),
+    );
+    assert.equal(nonMentionJson.includes('"markdown"'), false);
+    assert.equal(nonMentionJson.includes('"lark_md"'), false);
+    const btn = parsedCard.body.elements.find((el) => el.tag === "button");
+    assert.equal(btn.type, "primary_filled");
+
+    // Second send reuses cached tenant_access_token
+    const second = await feishu.sendAccessRequestFeishuAlert(samplePayload);
+    assert.equal(second.ok, true);
+    assert.equal(tokenCalls, 1);
+    assert.equal(messageCalls, 2);
+
+    // Expired token error code triggers automatic refresh and single retry
+    expireNextToken = true;
+    const third = await feishu.sendAccessRequestFeishuAlert(samplePayload);
+    assert.equal(third.ok, true);
+    assert.equal(tokenCalls, 2);
+    assert.equal(messageCalls, 4);
+    assert.equal(lastAuthHeader, "Bearer t-mock-token-2");
+  } finally {
+    feishu.clearFeishuTenantTokenCacheForTests();
+    delete process.env.FEISHU_APP_ID;
+    delete process.env.FEISHU_APP_SECRET;
+    delete process.env.FEISHU_CHAT_ID;
+    delete process.env.FEISHU_MENTION_OPEN_IDS;
+  }
 });
 
 test("submitAccessRequest deduplicates pending requests with Feishu cooldown and issues/reissues invitations safely", async () => {

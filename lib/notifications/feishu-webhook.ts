@@ -74,9 +74,53 @@ function sanitizePlainText(value: string, collapseNewlines = false): string {
   return normalized;
 }
 
+const FEISHU_OPEN_API_BASE = "https://open.feishu.cn";
+const FEISHU_REQUEST_TIMEOUT_MS = 5000;
+const FEISHU_TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+const FEISHU_OPEN_ID_PATTERN = /^ou_[A-Za-z0-9]+$/;
+const FEISHU_CHAT_ID_PATTERN = /^oc_[A-Za-z0-9]+$/;
+const FEISHU_INVALID_TOKEN_CODES = new Set([99991661, 99991663, 99991664, 99991668]);
+
+type CachedTenantToken = {
+  appId: string;
+  token: string;
+  expiresAtMs: number;
+};
+
+let cachedTenantToken: CachedTenantToken | null = null;
+let inFlightTenantTokenPromise: Promise<string> | null = null;
+
+export function clearFeishuTenantTokenCacheForTests(): void {
+  cachedTenantToken = null;
+  inFlightTenantTokenPromise = null;
+}
+
+/**
+ * Parse comma/whitespace-separated Feishu `open_id` values (`ou_...`).
+ * Non-open_id inputs (such as emails, employee IDs, or `all`) are strictly ignored.
+ */
+export function parseFeishuMentionOpenIds(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  for (const part of raw.split(/[\s,]+/)) {
+    const trimmed = part.trim();
+    if (trimmed && FEISHU_OPEN_ID_PATTERN.test(trimmed) && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      valid.push(trimmed);
+    }
+  }
+  return valid;
+}
+
+export type BuildFeishuCardOptions = {
+  mentionOpenIds?: string[];
+};
+
 export function buildAccessRequestFeishuCard(
   payload: FeishuAccessRequestPayload,
   adminReviewUrl: string,
+  options?: BuildFeishuCardOptions,
 ) {
   const sourceLabel = formatAccessRequestSource(payload.source);
   const shortTime = formatBeijingTime(payload.createdAt, true);
@@ -85,6 +129,7 @@ export function buildAccessRequestFeishuCard(
   const displayCompany = sanitizePlainText(payload.company, true);
   const displayPhone = formatDisplayPhone(payload.phone);
   const displayWechat = payload.wechatId ? sanitizePlainText(payload.wechatId, true) : null;
+  const validatedMentionIds = parseFeishuMentionOpenIds(options?.mentionOpenIds?.join(","));
 
   const headerTags: Array<Record<string, unknown>> = [
     {
@@ -120,7 +165,7 @@ export function buildAccessRequestFeishuCard(
   }
 
   // All untrusted user inputs are rendered exclusively in Feishu native `plain_text`
-  // blocks (zero `lark_md` / `markdown` tags), preventing `<at id=all>` or link injection.
+  // blocks (zero `lark_md` / `markdown` interpolation), preventing `<at id=all>` or link injection.
   const bodyElements: Array<Record<string, unknown>> = [
     // Hero identity block: applicant name + company
     {
@@ -286,11 +331,19 @@ export function buildAccessRequestFeishuCard(
     });
   }
 
+  // Dedicated server-controlled markdown block strictly limited to validated `ou_...` open_ids.
+  if (validatedMentionIds.length > 0) {
+    bodyElements.push({
+      tag: "markdown",
+      content: `@管理员：${validatedMentionIds.map((id) => `<at id="${id}"></at>`).join(" ")}`,
+    });
+  }
+
   bodyElements.push(
     { tag: "hr" },
     {
       tag: "button",
-      type: "primary",
+      type: "primary_filled",
       width: "fill",
       size: "medium",
       text: {
@@ -353,34 +406,184 @@ export function buildAdminAccessRequestUrl(requestId: string): string {
   return `${getAuthIssuer()}/login?next=${encodeURIComponent(returnTo)}`;
 }
 
-export async function sendAccessRequestFeishuAlert(
-  payload: FeishuAccessRequestPayload,
-): Promise<FeishuNotifyResult> {
-  const webhookUrl = process.env.FEISHU_WEBHOOK_URL?.trim();
-  if (!webhookUrl) {
+async function fetchFeishuTenantAccessToken(
+  appId: string,
+  appSecret: string,
+  forceRefresh = false,
+): Promise<string> {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedTenantToken &&
+    cachedTenantToken.appId === appId &&
+    cachedTenantToken.expiresAtMs > now
+  ) {
+    return cachedTenantToken.token;
+  }
+
+  if (!forceRefresh && inFlightTenantTokenPromise) {
+    return inFlightTenantTokenPromise;
+  }
+
+  const requestPromise = (async () => {
+    const response = await fetch(
+      `${FEISHU_OPEN_API_BASE}/open-apis/auth/v3/tenant_access_token/internal`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({
+          app_id: appId,
+          app_secret: appSecret,
+        }),
+        signal: AbortSignal.timeout(FEISHU_REQUEST_TIMEOUT_MS),
+      },
+    );
+
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(`飞书应用鉴权接口返回 HTTP ${response.status}`);
+    }
+
+    const parsed = JSON.parse(text) as {
+      code?: number;
+      msg?: string;
+      tenant_access_token?: string;
+      expire?: number;
+    };
+
+    if ((parsed.code ?? 0) !== 0 || !parsed.tenant_access_token) {
+      throw new Error(parsed.msg || `飞书应用鉴权失败（错误码 ${parsed.code ?? "unknown"}）`);
+    }
+
+    const ttlMs = Math.max(60, parsed.expire ?? 7200) * 1000;
+    cachedTenantToken = {
+      appId,
+      token: parsed.tenant_access_token,
+      expiresAtMs: Date.now() + Math.max(30_000, ttlMs - FEISHU_TOKEN_REFRESH_BUFFER_MS),
+    };
+    return parsed.tenant_access_token;
+  })();
+
+  inFlightTenantTokenPromise = requestPromise;
+  try {
+    return await requestPromise;
+  } finally {
+    if (inFlightTenantTokenPromise === requestPromise) {
+      inFlightTenantTokenPromise = null;
+    }
+  }
+}
+
+async function sendViaFeishuAppBot(input: {
+  appId: string;
+  appSecret: string;
+  chatId: string;
+  mentionOpenIds: string[];
+  payload: FeishuAccessRequestPayload;
+  adminReviewUrl: string;
+}): Promise<FeishuNotifyResult> {
+  if (!FEISHU_CHAT_ID_PATTERN.test(input.chatId)) {
     return {
       ok: false,
-      skipped: true,
-      error: "未配置 FEISHU_WEBHOOK_URL",
+      error: "FEISHU_CHAT_ID 格式无效（应为 oc_ 开头的飞书群 ID）",
     };
   }
 
-  const secret = process.env.FEISHU_WEBHOOK_SECRET?.trim();
-  const adminReviewUrl = buildAdminAccessRequestUrl(payload.id);
-  const body: Record<string, unknown> = buildAccessRequestFeishuCard(payload, adminReviewUrl);
+  const { card } = buildAccessRequestFeishuCard(input.payload, input.adminReviewUrl, {
+    mentionOpenIds: input.mentionOpenIds,
+  });
+  const messageBody = JSON.stringify({
+    receive_id: input.chatId,
+    msg_type: "interactive",
+    content: JSON.stringify(card),
+  });
 
-  if (secret) {
+  const postMessage = async (token: string) => {
+    const response = await fetch(
+      `${FEISHU_OPEN_API_BASE}/open-apis/im/v1/messages?receive_id_type=chat_id`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          Authorization: `Bearer ${token}`,
+        },
+        body: messageBody,
+        signal: AbortSignal.timeout(FEISHU_REQUEST_TIMEOUT_MS),
+      },
+    );
+    const text = await response.text();
+    let parsed: { code?: number; msg?: string } | null = null;
+    try {
+      parsed = JSON.parse(text) as { code?: number; msg?: string };
+    } catch {
+      parsed = null;
+    }
+    return { response, parsed };
+  };
+
+  try {
+    let token = await fetchFeishuTenantAccessToken(input.appId, input.appSecret);
+    let { response, parsed } = await postMessage(token);
+
+    if (
+      response.status === 401 ||
+      (parsed?.code !== undefined && FEISHU_INVALID_TOKEN_CODES.has(parsed.code))
+    ) {
+      cachedTenantToken = null;
+      token = await fetchFeishuTenantAccessToken(input.appId, input.appSecret, true);
+      ({ response, parsed } = await postMessage(token));
+    }
+
+    if (!response.ok) {
+      const detail = parsed?.msg ? `：${parsed.msg}` : "";
+      return {
+        ok: false,
+        error: `飞书应用发消息接口返回 HTTP ${response.status}${detail}`,
+      };
+    }
+
+    const code = parsed?.code ?? 0;
+    if (code !== 0) {
+      return {
+        ok: false,
+        error: parsed?.msg || `飞书应用发消息失败（错误码 ${code}）`,
+      };
+    }
+
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "飞书应用消息发送网络请求失败",
+    };
+  }
+}
+
+async function sendViaFeishuWebhook(input: {
+  webhookUrl: string;
+  secret?: string;
+  payload: FeishuAccessRequestPayload;
+  adminReviewUrl: string;
+}): Promise<FeishuNotifyResult> {
+  // Custom group webhooks cannot resolve cross-app `open_id` values reliably;
+  // omit mentionOpenIds in webhook mode.
+  const body: Record<string, unknown> = buildAccessRequestFeishuCard(
+    input.payload,
+    input.adminReviewUrl,
+  );
+
+  if (input.secret) {
     const timestamp = String(Math.floor(Date.now() / 1000));
     body.timestamp = timestamp;
-    body.sign = computeFeishuWebhookSign(timestamp, secret);
+    body.sign = computeFeishuWebhookSign(timestamp, input.secret);
   }
 
   try {
-    const response = await fetch(webhookUrl, {
+    const response = await fetch(input.webhookUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json; charset=utf-8" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(FEISHU_REQUEST_TIMEOUT_MS),
     });
 
     const text = await response.text();
@@ -416,4 +619,53 @@ export async function sendAccessRequestFeishuAlert(
       error: error instanceof Error ? error.message : "飞书通知网络请求失败",
     };
   }
+}
+
+export async function sendAccessRequestFeishuAlert(
+  payload: FeishuAccessRequestPayload,
+): Promise<FeishuNotifyResult> {
+  const adminReviewUrl = buildAdminAccessRequestUrl(payload.id);
+
+  const appId = process.env.FEISHU_APP_ID?.trim();
+  const appSecret = process.env.FEISHU_APP_SECRET?.trim();
+  const chatId = process.env.FEISHU_CHAT_ID?.trim();
+  const hasAnyAppConfig = Boolean(appId || appSecret || chatId);
+
+  if (hasAnyAppConfig) {
+    const missing: string[] = [];
+    if (!appId) missing.push("FEISHU_APP_ID");
+    if (!appSecret) missing.push("FEISHU_APP_SECRET");
+    if (!chatId) missing.push("FEISHU_CHAT_ID");
+    if (missing.length > 0) {
+      return {
+        ok: false,
+        error: `飞书自建应用配置不完整，缺少：${missing.join("、")}`,
+      };
+    }
+
+    return sendViaFeishuAppBot({
+      appId: appId as string,
+      appSecret: appSecret as string,
+      chatId: chatId as string,
+      mentionOpenIds: parseFeishuMentionOpenIds(process.env.FEISHU_MENTION_OPEN_IDS),
+      payload,
+      adminReviewUrl,
+    });
+  }
+
+  const webhookUrl = process.env.FEISHU_WEBHOOK_URL?.trim();
+  if (!webhookUrl) {
+    return {
+      ok: false,
+      skipped: true,
+      error: "未配置飞书通知渠道（FEISHU_APP_ID / FEISHU_WEBHOOK_URL）",
+    };
+  }
+
+  return sendViaFeishuWebhook({
+    webhookUrl,
+    secret: process.env.FEISHU_WEBHOOK_SECRET?.trim() || undefined,
+    payload,
+    adminReviewUrl,
+  });
 }
