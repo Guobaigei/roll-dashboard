@@ -139,7 +139,8 @@ export function RegisterForm({
           验证邀请码并注册
         </button>
         <p className="auth-form-footnote">
-          已有账号？<Link href={loginHref}>直接登录</Link>
+          还没有邀请码？<Link href="/apply?source=web_register">申请开通</Link> · 已有账号？
+          <Link href={loginHref}>直接登录</Link>
         </p>
       </form>
     </>
