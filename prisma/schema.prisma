@@ -26,6 +26,7 @@ model RollUser {
   companionWorkspaces         UserCompanionWorkspace[]
   replyAuthorityGrants        UserReplyAuthorityGrant[] @relation("ReplyGrantTarget")
   grantedReplyAuthorityGrants UserReplyAuthorityGrant[] @relation("ReplyGrantActor")
+  reviewedAccessRequests      AccessRequest[]           @relation("AccessRequestReviewer")
 
   @@map("roll_users")
 }
@@ -89,8 +90,9 @@ model Invitation {
   expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)
   revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(6)
   createdByUserId String?   @map("created_by_user_id") @db.Uuid
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  createdBy       RollUser? @relation("InvitationCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdBy       RollUser?       @relation("InvitationCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  accessRequests  AccessRequest[]
 
   @@index([createdByUserId], map: "invitations_created_by_user_id_idx")
   @@map("invitations")
@@ -202,4 +204,30 @@ model UserReplyAuthorityGrant {
 
   @@index([userId, revokedAt], map: "user_reply_authority_grants_user_revoked_idx")
   @@map("user_reply_authority_grants")
+}
+
+model AccessRequest {
+  id                 String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  phone              String
+  name               String
+  company            String
+  wechatId           String?     @map("wechat_id")
+  note               String?
+  source             String      @default("direct")
+  status             String      @default("pending")
+  reviewNote         String?     @map("review_note")
+  reviewedAt         DateTime?   @map("reviewed_at") @db.Timestamptz(6)
+  reviewedByUserId   String?     @map("reviewed_by_user_id") @db.Uuid
+  issuedInvitationId String?     @map("issued_invitation_id") @db.Uuid
+  feishuNotifiedAt   DateTime?   @map("feishu_notified_at") @db.Timestamptz(6)
+  feishuLastError    String?     @map("feishu_last_error")
+  submissionCount    Int         @default(1) @map("submission_count")
+  createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+  reviewedBy         RollUser?   @relation("AccessRequestReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+  issuedInvitation   Invitation? @relation(fields: [issuedInvitationId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt], map: "access_requests_status_created_idx")
+  @@index([phone, status], map: "access_requests_phone_status_idx")
+  @@map("access_requests")
 }

@@ -1,8 +1,9 @@
 "use client";
 
-import { Check, Copy, Loader2, Plus, RefreshCw, Search, Ticket, Trash2 } from "lucide-react";
+import { Check, Copy, Inbox, Loader2, Plus, RefreshCw, Search, Ticket, Trash2 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
+import { AdminAccessRequestsPanel } from "@/components/console/admin/AdminAccessRequestsPanel";
 import { ConfirmDialog } from "@/components/console/ui/ConsoleAlertDialog";
 import { ConsoleButton } from "@/components/console/ui/ConsoleButton";
 import { ConsoleDialog } from "@/components/console/ui/ConsoleDialog";
@@ -15,9 +16,14 @@ import {
 import { ConsoleField, ConsoleInput } from "@/components/console/ui/ConsoleFormControls";
 import { ConsolePagination } from "@/components/console/ui/ConsolePagination";
 import { ConsoleSelect } from "@/components/console/ui/ConsoleSelect";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/console/ui/ConsoleTabs";
 import { consoleToast } from "@/components/console/ui/ConsoleToast";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import type { RollUserRole } from "@/lib/auth/identifier";
+import type {
+  AdminAccessRequestsPageResult,
+  AdminAccessRequestsPageSummary,
+} from "@/lib/db/access-requests";
 import type { AdminInvitationsPageResult, AdminInvitationsPageSummary } from "@/lib/db/invitations";
 import type { InvitationSummary } from "@/lib/db/types";
 import { formatDateTime } from "@/lib/format/date-time";
@@ -26,6 +32,10 @@ import { DEFAULT_PAGE_SIZE, type PaginationMeta } from "@/lib/http/pagination";
 import { readApiError } from "@/lib/http/read-api-error";
 
 const fetchInvitationsPageOnce = createJsonLoader<AdminInvitationsPageResult>("加载邀请码失败");
+const fetchRequestSummaryOnce =
+  createJsonLoader<AdminAccessRequestsPageResult>("加载注册申请统计失败");
+
+type InvitationsTab = "invitations" | "requests";
 
 function buildInvitationsUrl(params: {
   q: string;
@@ -78,7 +88,21 @@ function roleLabel(role: RollUserRole) {
   return "成员";
 }
 
-export function AdminInvitationsManager() {
+export function AdminInvitationsManager({
+  initialTab = "invitations",
+  initialRequestId,
+}: {
+  initialTab?: InvitationsTab;
+  initialRequestId?: string;
+} = {}) {
+  const [activeTab, setActiveTab] = useState<InvitationsTab>(initialTab);
+  const [requestsRefreshTrigger, setRequestsRefreshTrigger] = useState(0);
+  const [requestSummary, setRequestSummary] = useState<AdminAccessRequestsPageSummary>({
+    total: 0,
+    pending: 0,
+    approved: 0,
+    rejected: 0,
+  });
   const [invitations, setInvitations] = useState<InvitationSummary[]>([]);
   const [pagination, setPagination] = useState<PaginationMeta>({
     page: 1,
@@ -163,6 +187,21 @@ export function AdminInvitationsManager() {
   useEffect(() => {
     void loadInvitations({ q: debouncedQuery, status: statusFilter, page, pageSize }, false);
   }, [debouncedQuery, statusFilter, page, pageSize, loadInvitations]);
+
+  useEffect(() => {
+    if (initialTab === "requests") return;
+    let cancelled = false;
+    fetchRequestSummaryOnce("/api/admin/access-requests?page=1&pageSize=1")
+      .then((body) => {
+        if (!cancelled) setRequestSummary(body.summary);
+      })
+      .catch(() => {
+        // Ignore silent badge prefetch error; requests tab displays explicit errors when opened.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialTab]);
 
   const hasActiveFilters = query.trim().length > 0 || statusFilter !== "all";
 
@@ -255,6 +294,7 @@ export function AdminInvitationsManager() {
       }
       setRevokeTarget(null);
       consoleToast.success("邀请码已吊销");
+      setRequestsRefreshTrigger((current) => current + 1);
       await loadInvitations({ q: debouncedQuery, status: statusFilter, page, pageSize }, true);
     } catch (revokeError) {
       consoleToast.error(revokeError instanceof Error ? revokeError.message : "吊销邀请码失败");
@@ -267,168 +307,224 @@ export function AdminInvitationsManager() {
     <section className="console-page" aria-labelledby="admin-invites-title">
       <header className="console-page-header">
         <div className="console-page-header-copy">
-          <h1 id="admin-invites-title">邀请码管理</h1>
-          <p>当前注册采用邀请制。签发受控邀请码并一键复制注册链接发送给新成员。</p>
+          <h1 id="admin-invites-title">邀请码与注册申请</h1>
+          <p>
+            当前注册采用邀请制。可在此处理客户扫码提交的开通申请并一键发码，或直接签发受控邀请码。
+          </p>
         </div>
         <div className="console-metrics">
+          <button
+            className="console-metric-card console-metric-card-btn"
+            data-active={activeTab === "requests" ? "true" : "false"}
+            onClick={() => setActiveTab("requests")}
+            title="点击查看待处理客户注册申请"
+            type="button"
+          >
+            <strong>{requestSummary.pending}</strong>
+            <span>待处理申请</span>
+          </button>
           <div className="console-metric-card">
             <strong>{summary.active}</strong>
-            <span>有效可用</span>
+            <span>有效邀请码</span>
           </div>
           <div className="console-metric-card">
             <strong>{summary.total}</strong>
-            <span>历史总计</span>
+            <span>历史邀请码</span>
           </div>
         </div>
       </header>
 
-      <div className="console-toolbar">
-        <div className="console-toolbar-filters">
-          <div className="console-search-box">
-            <Search className="console-search-icon" size={15} />
-            <ConsoleInput
-              aria-label="搜索邀请码"
-              onValueChange={setQuery}
-              placeholder="按邀请码前缀、限定手机号、邮箱或备注搜索..."
-              value={query}
-            />
-          </div>
-          <div className="console-filter-select">
-            <ConsoleSelect
-              ariaLabel="按状态筛选"
-              onValueChange={(next) => {
-                setStatusFilter(next);
-                setPage(1);
-              }}
-              options={STATUS_FILTER_OPTIONS}
-              value={statusFilter}
-            />
-          </div>
-        </div>
-        <div className="console-row-actions">
-          <ConsoleButton
-            disabled={refreshing || loading}
-            onClick={() =>
+      <Tabs
+        onValueChange={(nextValue) => {
+          if (nextValue === "invitations" || nextValue === "requests") {
+            setActiveTab(nextValue);
+          }
+        }}
+        value={activeTab}
+      >
+        <TabsList aria-label="邀请码与注册申请切换" className="console-tabs-list">
+          <TabsTab className="console-tabs-tab" value="requests">
+            <Inbox size={15} />
+            <span>注册申请</span>
+            {requestSummary.pending > 0 ? (
+              <ConsoleBadge tone="accent">{requestSummary.pending}</ConsoleBadge>
+            ) : null}
+          </TabsTab>
+          <TabsTab className="console-tabs-tab" value="invitations">
+            <Ticket size={15} />
+            <span>邀请码列表</span>
+          </TabsTab>
+        </TabsList>
+
+        <TabsPanel className="console-tabs-panel" value="requests">
+          <AdminAccessRequestsPanel
+            initialRequestId={initialRequestId}
+            onInvitationIssued={() => {
               void loadInvitations(
-                { q: debouncedQuery, status: statusFilter, page, pageSize },
+                { q: debouncedQuery, status: statusFilter, page: 1, pageSize },
                 true,
-              )
-            }
-            size="sm"
-            variant="ghost"
-          >
-            <RefreshCw className={refreshing ? "spin" : undefined} size={14} />
-            刷新
-          </ConsoleButton>
-          <ConsoleButton onClick={openCreateDialog} size="sm" variant="primary">
-            <Plus size={14} />
-            新建邀请码
-          </ConsoleButton>
-        </div>
-      </div>
+              );
+              if (page !== 1) setPage(1);
+            }}
+            onSummaryChange={setRequestSummary}
+            refreshTrigger={requestsRefreshTrigger}
+          />
+        </TabsPanel>
 
-      {error ? <ConsoleAlert tone="error">{error}</ConsoleAlert> : null}
-
-      {loading ? (
-        <div className="console-empty-card">
-          <Loader2 className="spin" size={20} />
-          <p>正在加载邀请码...</p>
-        </div>
-      ) : invitations.length === 0 ? (
-        <ConsoleEmptyState
-          action={
-            <div className="console-row-actions">
-              {hasActiveFilters ? (
+        <TabsPanel className="console-tabs-panel" value="invitations">
+          <div className="console-form-stack">
+            <div className="console-toolbar">
+              <div className="console-toolbar-filters">
+                <div className="console-search-box">
+                  <Search className="console-search-icon" size={15} />
+                  <ConsoleInput
+                    aria-label="搜索邀请码"
+                    onValueChange={setQuery}
+                    placeholder="按邀请码前缀、限定手机号、邮箱或备注搜索..."
+                    value={query}
+                  />
+                </div>
+                <div className="console-filter-select">
+                  <ConsoleSelect
+                    ariaLabel="按状态筛选"
+                    onValueChange={(next) => {
+                      setStatusFilter(next);
+                      setPage(1);
+                    }}
+                    options={STATUS_FILTER_OPTIONS}
+                    value={statusFilter}
+                  />
+                </div>
+              </div>
+              <div className="console-row-actions">
                 <ConsoleButton
-                  onClick={() => {
-                    setQuery("");
-                    setStatusFilter("all");
+                  disabled={refreshing || loading}
+                  onClick={() =>
+                    void loadInvitations(
+                      { q: debouncedQuery, status: statusFilter, page, pageSize },
+                      true,
+                    )
+                  }
+                  size="sm"
+                  variant="ghost"
+                >
+                  <RefreshCw className={refreshing ? "spin" : undefined} size={14} />
+                  刷新
+                </ConsoleButton>
+                <ConsoleButton onClick={openCreateDialog} size="sm" variant="primary">
+                  <Plus size={14} />
+                  新建邀请码
+                </ConsoleButton>
+              </div>
+            </div>
+
+            {error ? <ConsoleAlert tone="error">{error}</ConsoleAlert> : null}
+
+            {loading ? (
+              <div className="console-empty-card">
+                <Loader2 className="spin" size={20} />
+                <p>正在加载邀请码...</p>
+              </div>
+            ) : invitations.length === 0 ? (
+              <ConsoleEmptyState
+                action={
+                  <div className="console-row-actions">
+                    {hasActiveFilters ? (
+                      <ConsoleButton
+                        onClick={() => {
+                          setQuery("");
+                          setStatusFilter("all");
+                          setPage(1);
+                        }}
+                        size="sm"
+                        variant="secondary"
+                      >
+                        重置筛选
+                      </ConsoleButton>
+                    ) : null}
+                    <ConsoleButton onClick={openCreateDialog} size="sm" variant="primary">
+                      <Plus size={14} />
+                      签发邀请码
+                    </ConsoleButton>
+                  </div>
+                }
+                description="暂无符合条件的邀请码记录。"
+                icon={<Ticket size={22} />}
+                title="暂无邀请码"
+              />
+            ) : (
+              <>
+                <div className="console-table-wrap">
+                  <table className="console-table">
+                    <thead>
+                      <tr>
+                        <th>邀请码前缀</th>
+                        <th>授予角色</th>
+                        <th>限定目标</th>
+                        <th>使用次数</th>
+                        <th>状态</th>
+                        <th>有效期至</th>
+                        <th>备注</th>
+                        <th>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {invitations.map((item) => {
+                        const state = invitationState(item);
+                        const target = [item.boundPhone, item.boundEmail]
+                          .filter(Boolean)
+                          .join(" / ");
+
+                        return (
+                          <tr key={item.id}>
+                            <td>
+                              <span className="console-code-chip">{item.codePrefix}-****</span>
+                            </td>
+                            <td>
+                              <ConsoleBadge tone={item.role === "admin" ? "accent" : "info"}>
+                                {roleLabel(item.role)}
+                              </ConsoleBadge>
+                            </td>
+                            <td>{target || "不限"}</td>
+                            <td>
+                              {item.usedCount} / {item.maxUses}
+                            </td>
+                            <td>
+                              <ConsoleBadge tone={state.tone}>{state.label}</ConsoleBadge>
+                            </td>
+                            <td className="console-nowrap">{formatDateTime(item.expiresAt)}</td>
+                            <td>{item.note || "—"}</td>
+                            <td className="console-nowrap">
+                              <ConsoleButton
+                                disabled={state.key !== "active"}
+                                onClick={() => setRevokeTarget(item)}
+                                size="sm"
+                                variant="danger"
+                              >
+                                <Trash2 size={14} />
+                                吊销
+                              </ConsoleButton>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <ConsolePagination
+                  disabled={refreshing}
+                  onPageChange={setPage}
+                  onPageSizeChange={(nextSize) => {
+                    setPageSize(nextSize);
                     setPage(1);
                   }}
-                  size="sm"
-                  variant="secondary"
-                >
-                  重置筛选
-                </ConsoleButton>
-              ) : null}
-              <ConsoleButton onClick={openCreateDialog} size="sm" variant="primary">
-                <Plus size={14} />
-                签发邀请码
-              </ConsoleButton>
-            </div>
-          }
-          description="暂无符合条件的邀请码记录。"
-          icon={<Ticket size={22} />}
-          title="暂无邀请码"
-        />
-      ) : (
-        <>
-          <div className="console-table-wrap">
-            <table className="console-table">
-              <thead>
-                <tr>
-                  <th>邀请码前缀</th>
-                  <th>授予角色</th>
-                  <th>限定目标</th>
-                  <th>使用次数</th>
-                  <th>状态</th>
-                  <th>有效期至</th>
-                  <th>备注</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {invitations.map((item) => {
-                  const state = invitationState(item);
-                  const target = [item.boundPhone, item.boundEmail].filter(Boolean).join(" / ");
-
-                  return (
-                    <tr key={item.id}>
-                      <td>
-                        <span className="console-code-chip">{item.codePrefix}-****</span>
-                      </td>
-                      <td>
-                        <ConsoleBadge tone={item.role === "admin" ? "accent" : "info"}>
-                          {roleLabel(item.role)}
-                        </ConsoleBadge>
-                      </td>
-                      <td>{target || "不限"}</td>
-                      <td>
-                        {item.usedCount} / {item.maxUses}
-                      </td>
-                      <td>
-                        <ConsoleBadge tone={state.tone}>{state.label}</ConsoleBadge>
-                      </td>
-                      <td className="console-nowrap">{formatDateTime(item.expiresAt)}</td>
-                      <td>{item.note || "—"}</td>
-                      <td className="console-nowrap">
-                        <ConsoleButton
-                          disabled={state.key !== "active"}
-                          onClick={() => setRevokeTarget(item)}
-                          size="sm"
-                          variant="danger"
-                        >
-                          <Trash2 size={14} />
-                          吊销
-                        </ConsoleButton>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  pagination={pagination}
+                />
+              </>
+            )}
           </div>
-          <ConsolePagination
-            disabled={refreshing}
-            onPageChange={setPage}
-            onPageSizeChange={(nextSize) => {
-              setPageSize(nextSize);
-              setPage(1);
-            }}
-            pagination={pagination}
-          />
-        </>
-      )}
+        </TabsPanel>
+      </Tabs>
 
       {/* Create Invitation Dialog */}
       <ConsoleDialog

@@ -1,4 +1,4 @@
-import { AlertTriangle, Info } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Info } from "lucide-react";
 import type { ReactNode } from "react";
 
 export type ConsoleTone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
@@ -23,12 +23,18 @@ export function ConsoleAlert({
   tone = "info",
   children,
 }: {
-  tone?: "info" | "warning" | "error";
+  tone?: "info" | "success" | "warning" | "error";
   children: ReactNode;
 }) {
   return (
     <div className="console-alert" data-tone={tone} role={tone === "error" ? "alert" : "status"}>
-      {tone === "info" ? <Info size={16} /> : <AlertTriangle size={16} />}
+      {tone === "info" ? (
+        <Info size={16} />
+      ) : tone === "success" ? (
+        <CheckCircle2 size={16} />
+      ) : (
+        <AlertTriangle size={16} />
+      )}
       <div style={{ flex: 1, minWidth: 0 }}>{children}</div>
     </div>
   );

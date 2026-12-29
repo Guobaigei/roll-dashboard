@@ -684,6 +684,12 @@ html:has(.console-root[data-console-theme="dark"]) {
   color: var(--console-info-fg);
 }
 
+.console-alert[data-tone="success"] {
+  background: var(--console-success-soft);
+  box-shadow: none;
+  color: var(--console-success);
+}
+
 /* ---------- Tables (Spacious, Breathable, No Awkward Wraps) ---------- */
 
 .console-table-wrap {
